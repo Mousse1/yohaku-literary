@@ -109,6 +109,7 @@ export default function MyWorkLibrary({
         {!activeRequest&&rejectedRequest&&<p className="owner-notice">{actionText[rejectedRequest.action]}申請は却下されました。{rejectedRequest.review_note}</p>}
         {['open','published','pending'].includes(w.status)&&<PublicationSchedule key={w.id+':'+(w.scheduled_publish_at||'')} work={w} disabled={busy} onSaved={onScheduleSaved}/>}
         {publicStatus(w.status)&&<UnlistedShare work={w} disabled={busy} onSaved={onScheduleSaved}/>}
+        {visible&&<WorkExportLinks workId={w.id}/>}
         <div className="owner-work-actions">
           <button className="text-action" onClick={() => onRead(visible?w:{...w,owner_private:true})}>読む・履歴</button>
           <button className="text-action" onClick={() => onCreateChild(w,'collection')}><FolderTree size={14}/> 下位グループ</button>
@@ -116,7 +117,6 @@ export default function MyWorkLibrary({
           {publicStatus(w.status)&&<button className="text-action" disabled={busy || (node.privateParent && w.owner_private)} onClick={()=>onVisibility(w,Boolean(w.owner_private))}>{w.owner_private?'一般公開にする':'非公開にする'}</button>}
           {w.owner_unlisted&&<button className="text-action" disabled={busy} onClick={()=>onVisibility(w,false)}>非公開にする</button>}
           {isGroup&&hasChildren&&publicStatus(w.status)&&<button type="button" className="text-action" disabled={busy} onClick={()=>onPublishBranch(w)}>下位にも公開を適用</button>}
-          {visible&&<a className="text-action" href={`${window.location.origin}/works/${encodeURIComponent(w.id)}`}><LinkIcon size={13}/> 公開URL</a>}{visible&&<WorkExportLinks workId={w.id} compact/>}
           {['draft','pending','rejected','open'].includes(w.status)&&<>
             <button className="text-action" onClick={()=>onEdit(w)}>編集</button>
             <button className="text-action dangerous" disabled={busy} onClick={()=>onDelete(w)}>削除</button>

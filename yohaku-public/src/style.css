@@ -362,13 +362,15 @@
 .rich-body p.body-paragraph-gap-8{margin-bottom:5.5em!important}
 
 /* v7.5.9: 公開作品をPDF・テキスト・Markdownで共有 */
-.work-export{display:inline-block;position:relative;vertical-align:middle} 
-.work-export>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap} 
-.work-export>summary::-webkit-details-marker{display:none} 
-.work-export-menu{position:absolute;left:0;top:calc(100% + 5px);min-width:245px;max-width:min(320px,85vw);border:1px solid var(--line);background:var(--sheet);padding:10px;z-index:20;box-shadow:0 12px 28px #0002;font-size:12px;line-height:1.6} 
-.work-export-menu a{display:block;padding:9px 10px;text-decoration:none;color:var(--ink)}.work-export-menu a:hover{background:var(--paper);color:var(--rust)}.work-export-menu p{margin:8px 10px 2px;color:var(--muted);font-size:11px} 
-.work-export-compact>summary{padding:0;background:none;border:0;color:var(--rust)}.owner-work-actions .work-export-menu{left:auto;right:0} 
-@media(max-width:750px){.work-export-menu{left:auto;right:0}.work-export{position:relative}}
+/* Public sharing uses the same in-flow disclosure as unlisted sharing. */
+.public-work-share{display:block;width:100%;min-width:0;margin:10px 0}
+.public-work-share>summary{display:list-item;cursor:pointer;color:var(--rust);width:fit-content;max-width:100%}
+.public-work-share:not([open])>.public-work-share-content{display:none}
+.public-work-share-content{position:static;min-width:0;padding:0;box-shadow:none;background:transparent}
+.public-work-share input{width:100%;min-width:0;box-sizing:border-box;margin:10px 0}
+.public-work-share-links{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px}
+.public-work-share-content p{font-size:11px;line-height:1.7;color:var(--muted);margin:10px 0}
+
 
 /* v7.6: editing recovery controls. Keep recovery visible while scrolling long drafts. */
 .editor-recovery-bar{position:sticky;top:76px;z-index:10;background:rgba(255,254,250,.97);backdrop-filter:blur(8px);border:1px solid var(--line);box-shadow:0 4px 13px #302b2111;margin:-13px -16px 23px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
