@@ -1,3 +1,5 @@
+import ProfileSettings from './ProfileSettings'
+import {profileAuthorName} from './profileDefaults'
 import Collaboration from './Collaboration'
 import PrivateMessages from './PrivateMessages'
 import DailyQuotaNotice from './DailyQuotaNotice'
@@ -39,7 +41,7 @@ import { createEmptyDraftPayload, toWorkPayload, draftCacheKey, getDraftCache } 
 import { editorSafetyKey, editorSnapshot, snapshotEquals, isLargeDeletion, recordEdit, undoEdit, redoEdit, readSafetySnapshot, storeSafetySnapshot } from './editorRecovery.js'
 import './style.css'
 
-const routeNames = ['collaborate','messages','explore','submit','revise','compare','parallel','about','mine','admin','rules','privacy','terms']
+const routeNames = ['profile','collaborate','messages','explore','submit','revise','compare','parallel','about','mine','admin','rules','privacy','terms']
 // Public, permanent, human-readable per-work URLs. Never use an array index or title as ID.
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const getWorkIdFromPath = () => {
@@ -139,8 +141,8 @@ function App(){
   const user = session?.user
 
   const flash = msg => { setNotice(msg); window.scrollTo({top:0,behavior:'smooth'}) }
-  const navigate = next => {
-    if(socialGuard.current&&!socialGuard.current())return
+  const navigate = (next,skipGuard=false) => {
+    if(!skipGuard&&socialGuard.current&&!socialGuard.current())return
     setSelected(null);setMobileMenu(false);setPathWorkId(null)
     // Leaving a /works/:id page must reset its pathname as well as its hash.
     if (getWorkIdFromPath() !== null) window.history.pushState(null,'',`/#${next}`)
@@ -287,6 +289,7 @@ function App(){
   const beginCreation = async (kind='work', parent=null) => {
     if (!user) { setAuthOpen(true);flash('ログイン後に作品を作成してください。');return }
     if (loading) return
+    if(socialGuard.current&&!socialGuard.current())return
     setLoading(true)
     try {
       // Newly added children follow existing siblings in the persistent manual order.
@@ -295,14 +298,15 @@ function App(){
         const maxOrder=siblings.reduce((max,w)=>Math.max(max,Number(w.order_index)||0),-1)
         parent={...parent,next_order_index:Math.min(9999,maxOrder+1)}
       }
-      const {data,error}=await supabase.rpc('save_work_v6',createEmptyDraftPayload(kind,parent))
+      const defaultAuthor=parent?'':await profileAuthorName(supabase)
+      const {data,error}=await supabase.rpc('save_work_v6',createEmptyDraftPayload(kind,parent,defaultAuthor))
       if(error) {flash(messageFor(error));return}
       const id=typeof data==='string'?data:data?.id
       if(!id) {flash('下書きの作成結果を確認できません。再読み込みして「自分の作品」を確認してください。');return}
       const {data:record,error:loadError}=await supabase.from('works').select('*,work_references(*)').eq('id',id).eq('author_id',user.id).single()
       if(loadError||!record){await loadMine();flash('下書きは作成されました。「自分の作品」から開いてください。');navigate('mine');return}
       setEditing(record);setCreationParent(null);setCreationKind(kind)
-      await loadMine();navigate('submit')
+      await loadMine();navigate('submit',true)
     } catch(err) {flash(messageFor(err))} finally {setLoading(false)}
   }
   const createChild = (parent,kind='work') => beginCreation(kind,parent)
@@ -466,6 +470,7 @@ function App(){
       {[['作品の主題','theme'],['作品の問い','question'],['継承するもの','inheritance'],['新しく試みること','novelty']].map(([label,key])=><React.Fragment key={key}><div className="comparison-label">{label}</div><div>{left[key]||'—'}</div><div>{right[key]||'—'}</div></React.Fragment>)}
       <div className="comparison-label">参考文献・関連作品</div><div>{left.work_references?.length?left.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div><div>{right.work_references?.length?right.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div></div></>}
     </main>}
+    {route==='profile'&&<ProfileSettings key={user?.id||'guest'} user={user} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)}/>}
     {route==='collaborate'&&<Collaboration key={user?.id||'guest'} user={user} works={mine} initialWork={collaborationWork} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)} onApply={(id,data)=>{
       const original=mine.find(w=>w.id===id);if(!original){flash('元の作品を読み直してください。');return}
       const imported={...original,...data.snapshot,work_references:data.refs,_collaborationImport:true}
@@ -501,7 +506,7 @@ function App(){
         if(error)throw error
       }} onSubmit={saveRevision} disabled={loading} onCancel={()=>{setRevisionEditing(null);navigate('mine')}}/>}
     </main>}
-    {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><DailyQuotaNotice usage={dailyUsage}/><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
+    {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><DailyQuotaNotice usage={dailyUsage}/><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" onClick={()=>navigate('profile')}>プロフィール設定</button><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
       {!mine.length ? <div className="empty">まだ投稿作品がありません。</div> : <MyWorkLibrary key={user?.id||'guest'}
         onScheduleSaved={async()=>{await Promise.all([loadMine(),loadPublished(),loadTree()])}} works={mine} revisions={myRevisions} requests={myRequests} busy={loading} userId={user?.id}
         onVisibility={async(work,makePublic)=>{
@@ -550,7 +555,7 @@ function App(){
       <div className="admin-row"><h2>未処理の通報 <span>{adminData.reports.length}</span></h2>{adminData.reports.map(r=><div className="moderation-item" key={r.id}><div><strong>{r.reason}</strong><small>作品 ID: {r.work_id}</small><p className="multiline">{r.detail||'詳細なし'}</p></div><div className="buttons"><button className="button ghost-danger small" disabled={loading} onClick={()=>hideReportedWork(r)}>通報に基づき非公開</button><button className="button light small" disabled={loading} onClick={()=>publishOperation('reports',r.id,{resolved:true})}>対応済みにする</button></div></div>)}</div>
       <p className="hint">管理者の追加はデータベースのSQL Editorからのみ可能です。運営上の判断は利用規約と通報内容に照らして行ってください。</p></>}</main>}
     {route==='rules'&&<main className="container page prose-page"><div className="eyebrow">GUIDELINES</div><h1 className="serif page-title">投稿ガイドライン</h1><h2>作品の権利</h2><p>ご自身が権利を持つ文章、または適法な許諾を得た作品のみ投稿してください。自由公開にも同じルールが適用されます。参考文献を示すことと、他者の本文を転載する権利があることは別です。引用時は必要性・分量・出典を確認してください。</p><h2>新規性について</h2><p>新規性の説明は必須ではありません。「先行作品を知らない」と「先行作品が存在しない」は異なります。参考文献を載せたこと自体が、そこから直接影響を受けた証拠になるわけでもありません。</p><h2>表現と読者</h2><p>批評と異論を歓迎します。ただし個人への攻撃、嫌がらせ、差別的な扇動、個人情報の無断掲載、権利侵害、宣伝目的の大量投稿は禁止します。自殺・暴力などを扱う文学作品を一律排除するものではありませんが、具体的な危害を助長する投稿は制限する場合があります。</p><h2>審査</h2><p>作品は「審査付き公開」と「自由公開」を選択できます。自由公開は事前・事後の承認対象にならず、管理者が任意に審査済みへ変更することもできません。自由公開の非公開化は、未処理の通報を確認した場合に限り管理者が行えます。注釈と第三者の参考文献・解説は審査後に公開します。審査付き作品の公開・差し戻し・非公開の判断は運営が行います。審査は作品の文学的価値を格付けするものではありません。</p></main>}
-    {route==='privacy'&&<main className="container page prose-page"><div className="eyebrow">PRIVACY</div><h1 className="serif page-title">プライバシーポリシー（公開前要確認）</h1><p className="caution">この文章は公開準備用のひな型です。運営者、実際のデータの取扱い、委託先、保管場所、問い合わせ先を確認して確定してください。</p><h2>扱う情報</h2><p>登録メールアドレス、ログインに必要な認証情報、投稿した作品・筆名・参考文献・読者の文献提案・注釈・通報内容、共同編集の原稿・参加情報、プライベートメッセージ、アクセス時の技術的なログ等が処理されます。公開作品と公開注釈に登録した筆名・本文は、不特定多数が閲覧できます。共有原稿は所有者と参加した共同編集者に、プライベートメッセージは会話の当事者に表示します。</p><h2>利用目的</h2><p>認証、作品公開、審査、違反行為への対応、システムの運用・保護に利用します。認証にはSupabase、配信にはCloudflare Pagesを利用する想定です。各サービスの設定に応じた処理と保存が行われます。</p><h2>問い合わせ・削除</h2><p>投稿情報の修正・削除等については運営者へお問い合わせください。審査済み作品は運営への削除申請が必要です。自由公開作品は作者が直接編集・削除できます。{contact?<>連絡先：<a href={'mailto:'+contact}>{contact}</a></>:'連絡先：公開前に設定'}</p><p className="hint">運営者：{operator}</p></main>}
+    {route==='privacy'&&<main className="container page prose-page"><div className="eyebrow">PRIVACY</div><h1 className="serif page-title">プライバシーポリシー（公開前要確認）</h1><p className="caution">この文章は公開準備用のひな型です。運営者、実際のデータの取扱い、委託先、保管場所、問い合わせ先を確認して確定してください。</p><h2>扱う情報</h2><p>登録メールアドレス、ログインに必要な認証情報、投稿した作品・筆名・参考文献・読者の文献提案・注釈・通報内容、共同編集の原稿・参加情報、プライベートメッセージ、任意のプロフィール設定、アクセス時の技術的なログ等が処理されます。公開作品と公開注釈に登録した筆名・本文は、不特定多数が閲覧できます。共有原稿は所有者と参加した共同編集者に、プライベートメッセージは会話の当事者に表示します。</p><h2>利用目的</h2><p>認証、作品公開、審査、違反行為への対応、システムの運用・保護に利用します。認証にはSupabase、配信にはCloudflare Pagesを利用する想定です。各サービスの設定に応じた処理と保存が行われます。</p><h2>問い合わせ・削除</h2><p>投稿情報の修正・削除等については運営者へお問い合わせください。審査済み作品は運営への削除申請が必要です。自由公開作品は作者が直接編集・削除できます。{contact?<>連絡先：<a href={'mailto:'+contact}>{contact}</a></>:'連絡先：公開前に設定'}</p><p className="hint">運営者：{operator}</p></main>}
     {route==='terms'&&<main className="container page prose-page"><div className="eyebrow">TERMS OF USE</div><h1 className="serif page-title">利用規約（公開前要確認）</h1><p className="caution">一般公開前に運営者自身による確認と必要に応じた法的レビューが必要です。</p><h2>著作権と投稿許諾</h2><p>投稿作品の著作権は投稿者に帰属します。投稿者はサービス上での表示、保存、配信および運営に必要な範囲での処理を運営者に許諾するものとします。他者の権利を侵害する投稿はできません。</p><h2>審査・公開の判断</h2><p>運営は、ガイドライン違反、権利侵害のおそれ、運用上の問題等がある投稿について公開を見送り、非公開または削除することがあります。審査済みの表示は運営による掲載前の確認を示すもので、正確性・新規性・法的適合性を保証するものではありません。自由公開は運営の承認対象ではなく、管理者は通報がない限り任意に非公開へ変更できません。通報を確認した場合は利用規約・権利侵害などを理由として非公開にすることがあります。</p><h2>利用者の責任</h2><p>投稿内容の出典、事実、権利関係を確認してください。読者による批評は、その筆者の見解です。運営は不適切な利用や障害に対して必要な対応を行います。</p><h2>変更・連絡</h2><p>規約や運用に変更が生じる場合、サイト上で案内します。{contact?<>お問い合わせは <a href={'mailto:'+contact}>{contact}</a> へ。</>:'連絡先は公開前に設定します。'}</p></main>}
     <footer className="footer"><div className="container footer-inner"><div><strong className="serif footer-logo">余白</strong><p>研究と考察のノート</p><p>研究ノートや考察を、注釈・参考文献・コード・検証結果とともに公開できる場所。</p></div><div className="footer-links"><button onClick={()=>navigate('about')}>サイトについて</button><button onClick={()=>navigate('rules')}>投稿ガイドライン</button><button onClick={()=>navigate('terms')}>利用規約</button><button onClick={()=>navigate('privacy')}>プライバシー</button>{contact&&<a href={'mailto:'+contact}>お問い合わせ</a>}</div></div><div className="container footer-note">© {new Date().getFullYear()} 余白 — 研究と考察のノート — 作者の新規性の説明は仮説であり、運営による保証ではありません。</div></footer>
     {route!=='work'&&workDialog}
