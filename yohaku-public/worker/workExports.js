@@ -25,7 +25,7 @@ function exportAuthors(doc) {
 function textLines(record, origin, isRoot=false) {
   const w=record.work
   const parts=[`${isRoot?'#':'##'} ${record.path || w.title || '無題'}`]
-  if(w.contributor_credit) parts.push(`入力・構成：${w.contributor_credit}`)
+  if(!w.parent_work_id&&isRoot&&w.contributor_credit) parts.push(`入力・構成：${w.contributor_credit}`)
   for(const [heading,key] of [['概要','summary'],['この作品が問うこと','question'],['先行作品から継承するもの','inheritance'],['新たに試みること','novelty']]) {
     if(w[key]) parts.push(`${heading}\n${w[key]}`)
   }
@@ -106,7 +106,7 @@ function htmlRecord(record, origin, main=false, index=0, included=new Set(), fil
     .map(([title,key])=>`<section class="meta-section"><h3>${escapeHtml(title)}</h3>${exportMarkdown(w[key],{id:w.id},origin,included,options)}</section>`).join('')
   const refs=record.references.length?`<section class="meta-section export-references" data-reference-title="${escapeHtml(record.path||w.title||'無題')}"><h3>参考文献・関連作品</h3><ul>${sortedExportReferences(record.references).map((r,ri)=>`<li id="ref-${escapeHtml(w.id)}-${r.annotation_number||'item-'+ri}">${(r._printAliases||[]).filter(id=>id!=='ref-'+w.id+'-'+(r.annotation_number||'item-'+ri)).map(id=>`<span id="${escapeHtml(id)}"></span>`).join('')}${r.annotation_number?'注釈 *'+r.annotation_number+': ':''}${escapeHtml(r.title)}${r.relation?' — '+escapeHtml(r.relation):''}${r.url?`<div><a href="${escapeHtml(r.url)}">${escapeHtml(r.url)}</a></div>`:''}</li>`).join('')}</ul></section>`:''
   const headingOnly=!hasBody&&!info&&!refs&&!attachmentLinks
-  return `<article data-print-file="${escapeHtml(fileKey)}" id="${recordAnchor(index)}" class="export-record${fileStart?' file-start':''}${main?' is-root':''}${headingOnly?' is-heading-only':''}"><header class="export-record-header"><span id="work-${escapeHtml(w.id)}"></span>${hideRootTitle?'':`<${heading}>${titleHtml(w.title||'無題',escapeHtml)}</${heading}>`}${w.contributor_credit?'<p class="credits">入力・構成：'+escapeHtml(w.contributor_credit)+'</p>':''}</header>${hasBody?`<section class="body-section">${exportMarkdown(separated.body,w,origin,included,options)}</section>`:''}${info}${refs}${attachmentLinks}</article>`
+  return `<article data-print-file="${escapeHtml(fileKey)}" id="${recordAnchor(index)}" class="export-record${fileStart?' file-start':''}${main?' is-root':''}${headingOnly?' is-heading-only':''}"><header class="export-record-header"><span id="work-${escapeHtml(w.id)}"></span>${hideRootTitle?'':`<${heading}>${titleHtml(w.title||'無題',escapeHtml)}</${heading}>`}${main&&!w.parent_work_id&&w.contributor_credit?'<p class="credits">入力・構成：'+escapeHtml(w.contributor_credit)+'</p>':''}</header>${hasBody?`<section class="body-section">${exportMarkdown(separated.body,w,origin,included,options)}</section>`:''}${info}${refs}${attachmentLinks}</article>`
 }
 export function renderExportHtml(doc, origin, options={}) {
   doc={...doc,records:uniquePrintReferences(doc.records)}
@@ -246,7 +246,7 @@ export function renderExportMarkdown(doc,origin,perWorkAuthors=false) {
   parts.push('## 目次\n\n'+doc.records.map((r,i)=>`${'  '.repeat(Math.min(Math.max(Number(r.depth)||0,0),12))}- [${mdLabel(recordLabel(r))}](#${recordAnchor(i)})`).join('\n'))
   for(const [index,record] of doc.records.entries()){
     const w=record.work
-    parts.push(`<a id="${recordAnchor(index)}"></a>`, `## ${mdLabel(record.path||w.title)}`,`作品ID: ${w.id}${perWorkAuthors?`\n\n${authorLabel(w)}: ${mdLabel(w.pen_name)}`:''}${w.contributor_credit?`\n\n入力・構成: ${mdLabel(w.contributor_credit)}`:''}`,...(perWorkAuthors?[`原文: ${canonicalUrl(origin,w.id)}`]:[]))
+    parts.push(`<a id="${recordAnchor(index)}"></a>`, `## ${mdLabel(record.path||w.title)}`,`作品ID: ${w.id}${perWorkAuthors?`\n\n${authorLabel(w)}: ${mdLabel(w.pen_name)}`:''}${index===0&&!w.parent_work_id&&w.contributor_credit?`\n\n入力・構成: ${mdLabel(w.contributor_credit)}`:''}`,...(perWorkAuthors?[`原文: ${canonicalUrl(origin,w.id)}`]:[]))
     for(const [label,key] of [['概要','summary'],['作品の問い','question'],['継承するもの','inheritance'],['新たに試みること','novelty']])if(w[key])parts.push(`### ${label}\n\n${w[key]}`)
     parts.push('### 本文',markdownBody(w,origin))
     const annotations=annotationLinks(w,record.references)
