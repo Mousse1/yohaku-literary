@@ -50,8 +50,8 @@
       .export-record .print-markdown h4,.export-record .print-markdown h5,.export-record .print-markdown h6{font-size:1em}
       ${[3,4,5,6,7,8].map(n=>'.export-record .print-markdown p.body-paragraph-gap-'+n+'{margin-bottom:'+n/2+'em}').join('')}
       @page{size:A4;margin:19mm 18mm;
-        @bottom-center{content:counter(page);font-family:system-ui,sans-serif;font-size:9pt;color:#65645e}
-        @bottom-right{content:counter(page);font-family:system-ui,sans-serif;font-size:9pt;color:#65645e}
+        @bottom-center{content:counter(page);font-family:system-ui,sans-serif;font-size:10pt;color:#65645e}
+        @bottom-right{content:counter(page);font-family:system-ui,sans-serif;font-size:10pt;color:#65645e}
       }`;
   }
   function placeReferences(content) {
