@@ -1,3 +1,7 @@
+import Collaboration from './Collaboration'
+import PrivateMessages from './PrivateMessages'
+import DailyQuotaNotice from './DailyQuotaNotice'
+import {WORK_STORAGE_LIMIT} from './contentLimits.js'
 import {loadReadableWork} from './readerAccess.js'
 import {rememberEditedPath} from './ownerExpansion.js'
 import AttachmentEditor from './AttachmentEditor.jsx'
@@ -12,7 +16,6 @@ import ReviewMark from './ReviewMark.jsx'
 import {authorLabel} from './workLabels.js'
 import ReadingNavigation from './ReadingNavigation'
 import NoteLinkEditor from './NoteLinkEditor'
-import {dailyLimitText} from './dailyLimits.js'
 import {ClassificationPicker,ClassificationModeration,useClassificationCatalog} from './ClassificationPicker'
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -36,7 +39,7 @@ import { createEmptyDraftPayload, toWorkPayload, draftCacheKey, getDraftCache } 
 import { editorSafetyKey, editorSnapshot, snapshotEquals, isLargeDeletion, recordEdit, undoEdit, redoEdit, readSafetySnapshot, storeSafetySnapshot } from './editorRecovery.js'
 import './style.css'
 
-const routeNames = ['explore','submit','revise','compare','parallel','about','mine','admin','rules','privacy','terms']
+const routeNames = ['collaborate','messages','explore','submit','revise','compare','parallel','about','mine','admin','rules','privacy','terms']
 // Public, permanent, human-readable per-work URLs. Never use an array index or title as ID.
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const getWorkIdFromPath = () => {
@@ -46,7 +49,7 @@ const getWorkIdFromPath = () => {
 }
 const makeWorkUrl = id => new URL(`/works/${encodeURIComponent(id)}`, location.origin).href
 const getRoute = () => getWorkIdFromPath() !== null
-  ? 'work' : routeNames.includes(location.hash.substring(1)) ? location.hash.substring(1) : 'explore'
+  ? 'work' : routeNames.includes(location.hash.substring(1).split('?')[0]) ? location.hash.substring(1).split('?')[0] : 'explore'
 const PUBLIC_WORK_STATUSES = ['published','open']
 const isPublicWork = work => Boolean(work && !work.owner_private && PUBLIC_WORK_STATUSES.includes(work.status))
 const statusText = { draft:'下書き', pending:'審査待ち', published:'審査済み公開', open:'自由公開', rejected:'差し戻し', hidden:'非公開', approved:'承認済み', canceled:'取り消し' }
@@ -128,11 +131,16 @@ function App(){
   const [editorPublicationMode,setEditorPublicationMode] = useState('open')
   const [adminData,setAdminData] = useState({works:[],notes:[],communityRefs:[],reports:[],revisions:[],requests:[]})
   const [mobileMenu,setMobileMenu] = useState(false)
+  const socialGuard=useRef(null)
+  const [collaborationWork,setCollaborationWork]=useState(null)
+  const [messageWork,setMessageWork]=useState(null)
+  const [dailyUsage,setDailyUsage]=useState(null)
   const editorExit=useRef(null)
   const user = session?.user
 
   const flash = msg => { setNotice(msg); window.scrollTo({top:0,behavior:'smooth'}) }
   const navigate = next => {
+    if(socialGuard.current&&!socialGuard.current())return
     setSelected(null);setMobileMenu(false);setPathWorkId(null)
     // Leaving a /works/:id page must reset its pathname as well as its hash.
     if (getWorkIdFromPath() !== null) window.history.pushState(null,'',`/#${next}`)
@@ -170,15 +178,23 @@ function App(){
     setTreeIndex(collected)
   },[])
   const loadMine = useCallback(async ()=>{
-    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);return}
-    const [w,v,r]=await Promise.all([
+    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);setDailyUsage(null);return}
+    const [w,v,r,q]=await Promise.all([
       supabase.from('works').select('*,work_references(*)').eq('author_id',user.id).order('created_at',{ascending:false}).limit(1000),
       supabase.from('work_revisions').select('*').eq('author_id',user.id).in('status',['draft','pending','rejected']).order('updated_at',{ascending:false}).limit(100),
-      supabase.from('publication_requests').select('*').eq('author_id',user.id).order('created_at',{ascending:false}).limit(100)
+      supabase.from('publication_requests').select('*').eq('author_id',user.id).order('created_at',{ascending:false}).limit(100),
+      supabase.rpc('my_daily_work_usage')
     ])
     if(w.error||v.error||r.error){setNotice('自分の作品を取得できません。Supabaseの改訂機能用SQLが反映されているか確認してください。');return}
+    setDailyUsage(q.error?null:q.data)
     setMine(w.data||[]);setMyRevisions(v.data||[]);setMyRequests(r.data||[])
   },[user?.id])
+  useEffect(()=>{
+    if(!configured||!user)return;let alive=true;
+    const update=async()=>{const r=await supabase.rpc('my_daily_work_usage');if(alive&&!r.error)setDailyUsage(r.data)};
+    const timer=setInterval(update,60000);window.addEventListener('focus',update);
+    return()=>{alive=false;clearInterval(timer);window.removeEventListener('focus',update)};
+  },[user?.id]);
   const checkMod = useCallback(async ()=>{
     if(!configured||!user){setMod(false);return}
     const {data,error}=await supabase.from('moderators').select('user_id').eq('user_id',user.id).maybeSingle()
@@ -267,7 +283,7 @@ function App(){
     setSelected(null);setPathWorkId(id);setRoute('work');window.scrollTo({top:0})
   }
   // Allocate an actual draft when the author clicks Create. The database checks
-  // the 32-draft quota here, not after the author has written an essay.
+  // the daily draft quota here, not after the author has written an essay.
   const beginCreation = async (kind='work', parent=null) => {
     if (!user) { setAuthOpen(true);flash('ログイン後に作品を作成してください。');return }
     if (loading) return
@@ -404,13 +420,13 @@ function App(){
     const work=route==='revise'?revisionEditing?.work:route==='submit'?editing:null
     if(user?.id&&work?.id)rememberEditedPath(user.id,work,[...treeIndex,...mine])
   },[route,editing,revisionEditing,user?.id,mine,treeIndex])
-  const workDialog = selected && <ReaderErrorBoundary key={selected.id} resetKey={selected.id} work={selected} treeNodes={treeIndex} onBack={()=>navigate('explore')}><WorkDialog key={selected.id} asPage={route==='work'} work={selected} user={user} notes={notes} revisions={revisions} onClose={()=>route==='work'?navigate('explore'):setSelected(null)} onCompare={()=>compareWork(selected)} onParallel={()=>parallelWork(selected)} onAnnotationClick={parallelAnnotation} onLogin={()=>setAuthOpen(true)} onReload={()=>loadWorkExtras(selected.id)} flash={flash} onEdit={()=>{setEditing(selected);navigate('submit')}} onManageVisibility={()=>navigate('mine')} onRevise={()=>editPublished(selected)} onRequest={action=>requestAction(selected,action)} onDelete={()=>deleteWork(selected)} treeNodes={user?.id&&selected.author_id===user.id?[...treeIndex.filter(w=>!mine.some(m=>m.id===w.id)),...mine]:treeIndex} onOpenTreeWork={openWorkId} onCreateChild={kind=>createChild(selected,kind)}/></ReaderErrorBoundary>
+  const workDialog = selected && <ReaderErrorBoundary key={selected.id} resetKey={selected.id} work={selected} treeNodes={treeIndex} onBack={()=>navigate('explore')}><WorkDialog key={selected.id} asPage={route==='work'} work={selected} user={user} notes={notes} revisions={revisions} onClose={()=>route==='work'?navigate('explore'):setSelected(null)} onCompare={()=>compareWork(selected)} onParallel={()=>parallelWork(selected)} onAnnotationClick={parallelAnnotation} onLogin={()=>setAuthOpen(true)} onReload={()=>loadWorkExtras(selected.id)} flash={flash} onEdit={()=>{setEditing(selected);navigate('submit')}} onMessage={()=>{setMessageWork(selected);navigate('messages')}} onCollaborate={()=>{setCollaborationWork(selected);navigate('collaborate')}} onManageVisibility={()=>navigate('mine')} onRevise={()=>editPublished(selected)} onRequest={action=>requestAction(selected,action)} onDelete={()=>deleteWork(selected)} treeNodes={user?.id&&selected.author_id===user.id?[...treeIndex.filter(w=>!mine.some(m=>m.id===w.id)),...mine]:treeIndex} onOpenTreeWork={openWorkId} onCreateChild={kind=>createChild(selected,kind)}/></ReaderErrorBoundary>
 
   return <>
     <header className="header"><div className="container header-inner">
       <button className="brand" onClick={()=>route==='submit'||route==='revise'?editorExit.current?.():navigate('explore')} aria-label={route==='submit'||route==='revise'?'執筆を終える':'余白 — 研究と考察のノート トップページ'}><span className="brand-mark">余白</span><span className="brand-sub">— 研究と考察のノート</span></button>
       {(route==='submit'||route==='revise') ? <div className="editor-header-controls"><span className="editor-header-label">執筆中 · 自動保存</span>{route==='submit'&&editing&&<button type="submit" form="yohaku-editor-form" className="button primary small editor-header-publish" disabled={loading}><PenLine size={14}/>{loading?'公開処理中…':editorPublicationMode==='scheduled'?'予約を保存':editorPublicationMode==='unlisted'?'限定公開で保存':editorPublicationMode==='pending'?'審査へ提出':'審査なしで公開'}</button>}<button type="button" className="button light small" onClick={()=>editorExit.current?.()}>執筆を終える</button></div> : <><nav className={'nav '+(mobileMenu?'show':'')} aria-label="メインナビゲーション">{navItems.map(([key,label])=><button key={key} className={'nav-link '+(route===key?'active':'')} onClick={()=>navigate(key)}>{label}</button>)}
-      {user&&<button className={'nav-link '+(route==='mine'?'active':'')} onClick={()=>navigate('mine')}>自分の作品</button>}
+      {user&&<><button className="nav-link" onClick={()=>navigate('collaborate')}>共同編集</button><button className="nav-link" onClick={()=>navigate('messages')}>メッセージ</button></>}{user&&<button className={'nav-link '+(route==='mine'?'active':'')} onClick={()=>navigate('mine')}>自分の作品</button>}
       {isMod&&<button className={'nav-link '+(route==='admin'?'active':'')} onClick={()=>navigate('admin')}>管理・審査</button>}
       <button className="button primary nav-post" disabled={loading} onClick={()=>beginCreation('work')}><PenLine size={15}/> 作品を投稿</button>
       {configured&&<button className="button tiny-button" onClick={()=>user?supabase.auth.signOut():setAuthOpen(true)}>{user?<><LogOut size={14}/>ログアウト</>:<>ログイン</>}</button>}
@@ -450,8 +466,16 @@ function App(){
       {[['作品の主題','theme'],['作品の問い','question'],['継承するもの','inheritance'],['新しく試みること','novelty']].map(([label,key])=><React.Fragment key={key}><div className="comparison-label">{label}</div><div>{left[key]||'—'}</div><div>{right[key]||'—'}</div></React.Fragment>)}
       <div className="comparison-label">参考文献・関連作品</div><div>{left.work_references?.length?left.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div><div>{right.work_references?.length?right.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div></div></>}
     </main>}
+    {route==='collaborate'&&<Collaboration key={user?.id||'guest'} user={user} works={mine} initialWork={collaborationWork} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)} onApply={(id,data)=>{
+      const original=mine.find(w=>w.id===id);if(!original){flash('元の作品を読み直してください。');return}
+      const imported={...original,...data.snapshot,work_references:data.refs,_collaborationImport:true}
+      if(original.status==='published'){setRevisionEditing({work:imported,revision:null});navigate('revise')}
+      else if(['draft','open','pending','rejected'].includes(original.status)){setEditing(imported);navigate('submit')}
+      else flash('この作品は現在編集できません。')
+    }}/>} 
+    {route==='messages'&&<PrivateMessages key={user?.id||'guest'} user={user} targetWork={messageWork} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)}/>}
     {route==='submit'&&<main className="container page"><div className="eyebrow">WRITE / SUBMIT</div><h1 className="serif page-title">{editing?.status==='draft'?'下書きを執筆する。':'作品・グループを編集する。'}</h1><p className="page-lead">作品を執筆するか、本文を持たないグループを作成できます。グループの入れ子は最大12段です。審査付き公開と、審査を待たない自由公開を選べます。</p>
-      {!configured?<div className="empty">プレビューでは投稿できません。<code>.env</code> とSupabaseの設定後に有効になります。</div>:!authReady?<div className="empty">認証状態を確認しています。</div>:!user?<div className="empty"><p>作品の投稿にはアカウントが必要です。</p><button className="button primary" onClick={()=>setAuthOpen(true)}>ログイン・新規登録</button></div>:!editing?<div className="empty"><details className="hint"><summary>投稿上限について</summary><p>{dailyLimitText}</p></details><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}>新しい作品を作成</button></div>:<WorkForm key={(editing?.id||creationParent?.id||'new')+'-'+creationKind} initial={editing} initialParent={creationParent} initialKind={creationKind} parentOptions={treeOptions(mine,editing?.id)} user={user} registerExit={fn=>{editorExit.current=fn}} onPublicationModeChange={setEditorPublicationMode} onAutoSave={async payload=>{
+      {!configured?<div className="empty">プレビューでは投稿できません。<code>.env</code> とSupabaseの設定後に有効になります。</div>:!authReady?<div className="empty">認証状態を確認しています。</div>:!user?<div className="empty"><p>作品の投稿にはアカウントが必要です。</p><button className="button primary" onClick={()=>setAuthOpen(true)}>ログイン・新規登録</button></div>:!editing?<div className="empty"><DailyQuotaNotice usage={dailyUsage}/><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}>新しい作品を作成</button></div>:<WorkForm quotaUsage={dailyUsage} key={(editing?.id||creationParent?.id||'new')+'-'+creationKind} initial={editing} initialParent={creationParent} initialKind={creationKind} parentOptions={treeOptions(mine,editing?.id)} user={user} registerExit={fn=>{editorExit.current=fn}} onPublicationModeChange={setEditorPublicationMode} onAutoSave={async payload=>{
         const {error}=await supabase.rpc('save_work_v6',payload)
         if(error)throw error
         await loadMine()
@@ -477,7 +501,7 @@ function App(){
         if(error)throw error
       }} onSubmit={saveRevision} disabled={loading} onCancel={()=>{setRevisionEditing(null);navigate('mine')}}/>}
     </main>}
-    {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
+    {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><DailyQuotaNotice usage={dailyUsage}/><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
       {!mine.length ? <div className="empty">まだ投稿作品がありません。</div> : <MyWorkLibrary key={user?.id||'guest'}
         onScheduleSaved={async()=>{await Promise.all([loadMine(),loadPublished(),loadTree()])}} works={mine} revisions={myRevisions} requests={myRequests} busy={loading} userId={user?.id}
         onVisibility={async(work,makePublic)=>{
@@ -512,7 +536,7 @@ function App(){
         }}
       />}
 
-      <details className="hint" style={{marginTop:24}}><summary>公開・編集と投稿上限について</summary><p className="hint">審査済み作品は「改訂版を書く」から新版を提出します。自由公開作品は作者自身が編集・削除でき、管理者による承認の対象にはなりません。審査済み作品は承認まで旧版を公開し続け、承認済みの版は履歴に保存されます。公開後も作品ごとに公開・非公開を選べます。</p><p className="hint">{dailyLimitText}</p></details>
+      <details className="hint" style={{marginTop:24}}><summary>公開・編集について</summary><p className="hint">審査済み作品は「改訂版を書く」から新版を提出します。自由公開作品は作者自身が編集・削除でき、管理者による承認の対象にはなりません。審査済み作品は承認まで旧版を公開し続け、承認済みの版は履歴に保存されます。公開後も作品ごとに公開・非公開を選べます。</p></details>
     </main>}
     {route==='about'&&<main className="container page prose-page"><div className="eyebrow">ABOUT THIS PLACE</div><h1 className="serif page-title">研究と考察に、文脈を。</h1><p className="large-lead serif">研究ノートや考察を、注釈・参考文献・コード・検証結果とともに公開できる場所。</p><h2>何を目指しているのか</h2><p>「余白 — 研究と考察のノート」は、研究ノート、仮説、批評、検証の記録を投稿し、比較・考察できる場です。完成した論文だけでなく、途中段階の考えや小規模な計算・検証も共有できます。本文と注釈・参考文献を結びつけ、Pythonコードや結果ファイル、画像を添付することで、考察の根拠や検証の過程まで確認できるようにします。原著者と入力／構成の担当者も区別して記録できます。</p><h2>独創性を点数化しない</h2><p>ある作品が先行作品と似ていることは、価値がないことを意味しません。伝統の継承、技法の転用、思想の変形など、多面的に比較することを重視します。作者の説明は自己申告であり、運営が真実と認定したものではありません。</p><h2>投稿の審査について</h2><p>投稿者は作品を自由公開するか審査へ提出するか選べます。注釈・文献提案は公開前に審査します。審査は法令・権利・利用規約などに関する運営上の確認であって、文学的価値の保証ではありません。</p><button className="button light" onClick={()=>navigate('rules')}>投稿ガイドラインを読む <ArrowUpRight size={15}/></button></main>}
     {route==='admin'&&<main className="container page"><div className="eyebrow">MODERATION</div><h1 className="serif page-title">管理・審査</h1>{!isMod?<div className="empty">管理権限がありません。</div>:<><ClassificationModeration/><div className="admin-row"><h2>作品の審査 <span>{adminData.works.length}</span></h2>{adminData.works.map(w=><div className="moderation-item" key={w.id}><div><strong><WorkTitle>{w.title}</WorkTitle></strong><small>{authorLabel(w)}：{w.pen_name}{w.contributor_credit&&` · 入力／構成：${w.contributor_credit}`} · {statusText[w.status]} · {dateFmt(w.created_at)}</small></div><div className="buttons"><button className="button light small" onClick={async()=>{const {data}=await supabase.from('works').select('*,work_references(*)').eq('id',w.id).single();if(data)openWork(data)}}>本文を見る</button><button className="button primary small" disabled={loading} onClick={()=>publishOperation('works',w.id,{status:'published'})}>承認</button><button className="button light small" disabled={loading} onClick={()=>publishOperation('works',w.id,{status:'rejected'})}>差し戻す</button><button className="button ghost-danger small" disabled={loading} onClick={()=>publishOperation('works',w.id,{status:'hidden'})}>非公開にする</button></div></div>)}</div>
@@ -526,7 +550,7 @@ function App(){
       <div className="admin-row"><h2>未処理の通報 <span>{adminData.reports.length}</span></h2>{adminData.reports.map(r=><div className="moderation-item" key={r.id}><div><strong>{r.reason}</strong><small>作品 ID: {r.work_id}</small><p className="multiline">{r.detail||'詳細なし'}</p></div><div className="buttons"><button className="button ghost-danger small" disabled={loading} onClick={()=>hideReportedWork(r)}>通報に基づき非公開</button><button className="button light small" disabled={loading} onClick={()=>publishOperation('reports',r.id,{resolved:true})}>対応済みにする</button></div></div>)}</div>
       <p className="hint">管理者の追加はデータベースのSQL Editorからのみ可能です。運営上の判断は利用規約と通報内容に照らして行ってください。</p></>}</main>}
     {route==='rules'&&<main className="container page prose-page"><div className="eyebrow">GUIDELINES</div><h1 className="serif page-title">投稿ガイドライン</h1><h2>作品の権利</h2><p>ご自身が権利を持つ文章、または適法な許諾を得た作品のみ投稿してください。自由公開にも同じルールが適用されます。参考文献を示すことと、他者の本文を転載する権利があることは別です。引用時は必要性・分量・出典を確認してください。</p><h2>新規性について</h2><p>新規性の説明は必須ではありません。「先行作品を知らない」と「先行作品が存在しない」は異なります。参考文献を載せたこと自体が、そこから直接影響を受けた証拠になるわけでもありません。</p><h2>表現と読者</h2><p>批評と異論を歓迎します。ただし個人への攻撃、嫌がらせ、差別的な扇動、個人情報の無断掲載、権利侵害、宣伝目的の大量投稿は禁止します。自殺・暴力などを扱う文学作品を一律排除するものではありませんが、具体的な危害を助長する投稿は制限する場合があります。</p><h2>審査</h2><p>作品は「審査付き公開」と「自由公開」を選択できます。自由公開は事前・事後の承認対象にならず、管理者が任意に審査済みへ変更することもできません。自由公開の非公開化は、未処理の通報を確認した場合に限り管理者が行えます。注釈と第三者の参考文献・解説は審査後に公開します。審査付き作品の公開・差し戻し・非公開の判断は運営が行います。審査は作品の文学的価値を格付けするものではありません。</p></main>}
-    {route==='privacy'&&<main className="container page prose-page"><div className="eyebrow">PRIVACY</div><h1 className="serif page-title">プライバシーポリシー（公開前要確認）</h1><p className="caution">この文章は公開準備用のひな型です。運営者、実際のデータの取扱い、委託先、保管場所、問い合わせ先を確認して確定してください。</p><h2>扱う情報</h2><p>登録メールアドレス、ログインに必要な認証情報、投稿した作品・筆名・参考文献・読者の文献提案・注釈・通報内容、アクセス時の技術的なログ等が処理されます。公開作品と公開注釈に登録した筆名・本文は、不特定多数が閲覧できます。</p><h2>利用目的</h2><p>認証、作品公開、審査、違反行為への対応、システムの運用・保護に利用します。認証にはSupabase、配信にはCloudflare Pagesを利用する想定です。各サービスの設定に応じた処理と保存が行われます。</p><h2>問い合わせ・削除</h2><p>投稿情報の修正・削除等については運営者へお問い合わせください。審査済み作品は運営への削除申請が必要です。自由公開作品は作者が直接編集・削除できます。{contact?<>連絡先：<a href={'mailto:'+contact}>{contact}</a></>:'連絡先：公開前に設定'}</p><p className="hint">運営者：{operator}</p></main>}
+    {route==='privacy'&&<main className="container page prose-page"><div className="eyebrow">PRIVACY</div><h1 className="serif page-title">プライバシーポリシー（公開前要確認）</h1><p className="caution">この文章は公開準備用のひな型です。運営者、実際のデータの取扱い、委託先、保管場所、問い合わせ先を確認して確定してください。</p><h2>扱う情報</h2><p>登録メールアドレス、ログインに必要な認証情報、投稿した作品・筆名・参考文献・読者の文献提案・注釈・通報内容、共同編集の原稿・参加情報、プライベートメッセージ、アクセス時の技術的なログ等が処理されます。公開作品と公開注釈に登録した筆名・本文は、不特定多数が閲覧できます。共有原稿は所有者と参加した共同編集者に、プライベートメッセージは会話の当事者に表示します。</p><h2>利用目的</h2><p>認証、作品公開、審査、違反行為への対応、システムの運用・保護に利用します。認証にはSupabase、配信にはCloudflare Pagesを利用する想定です。各サービスの設定に応じた処理と保存が行われます。</p><h2>問い合わせ・削除</h2><p>投稿情報の修正・削除等については運営者へお問い合わせください。審査済み作品は運営への削除申請が必要です。自由公開作品は作者が直接編集・削除できます。{contact?<>連絡先：<a href={'mailto:'+contact}>{contact}</a></>:'連絡先：公開前に設定'}</p><p className="hint">運営者：{operator}</p></main>}
     {route==='terms'&&<main className="container page prose-page"><div className="eyebrow">TERMS OF USE</div><h1 className="serif page-title">利用規約（公開前要確認）</h1><p className="caution">一般公開前に運営者自身による確認と必要に応じた法的レビューが必要です。</p><h2>著作権と投稿許諾</h2><p>投稿作品の著作権は投稿者に帰属します。投稿者はサービス上での表示、保存、配信および運営に必要な範囲での処理を運営者に許諾するものとします。他者の権利を侵害する投稿はできません。</p><h2>審査・公開の判断</h2><p>運営は、ガイドライン違反、権利侵害のおそれ、運用上の問題等がある投稿について公開を見送り、非公開または削除することがあります。審査済みの表示は運営による掲載前の確認を示すもので、正確性・新規性・法的適合性を保証するものではありません。自由公開は運営の承認対象ではなく、管理者は通報がない限り任意に非公開へ変更できません。通報を確認した場合は利用規約・権利侵害などを理由として非公開にすることがあります。</p><h2>利用者の責任</h2><p>投稿内容の出典、事実、権利関係を確認してください。読者による批評は、その筆者の見解です。運営は不適切な利用や障害に対して必要な対応を行います。</p><h2>変更・連絡</h2><p>規約や運用に変更が生じる場合、サイト上で案内します。{contact?<>お問い合わせは <a href={'mailto:'+contact}>{contact}</a> へ。</>:'連絡先は公開前に設定します。'}</p></main>}
     <footer className="footer"><div className="container footer-inner"><div><strong className="serif footer-logo">余白</strong><p>研究と考察のノート</p><p>研究ノートや考察を、注釈・参考文献・コード・検証結果とともに公開できる場所。</p></div><div className="footer-links"><button onClick={()=>navigate('about')}>サイトについて</button><button onClick={()=>navigate('rules')}>投稿ガイドライン</button><button onClick={()=>navigate('terms')}>利用規約</button><button onClick={()=>navigate('privacy')}>プライバシー</button>{contact&&<a href={'mailto:'+contact}>お問い合わせ</a>}</div></div><div className="container footer-note">© {new Date().getFullYear()} 余白 — 研究と考察のノート — 作者の新規性の説明は仮説であり、運営による保証ではありません。</div></footer>
     {route!=='work'&&workDialog}
@@ -563,7 +587,7 @@ function WorkCard({work,onRead,onCompare,onParallel,demo,treeNodes=[],onOpenTree
   </article>
 }
 
-function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,onParallel,onAnnotationClick,onLogin,onReload,flash,onEdit,onRevise,onManageVisibility,onRequest,onDelete,treeNodes=[],onOpenTreeWork,onCreateChild}){
+function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,onParallel,onAnnotationClick,onLogin,onReload,flash,onEdit,onRevise,onManageVisibility,onRequest,onDelete,treeNodes=[],onOpenTreeWork,onCreateChild,onMessage,onCollaborate}){
   const [reportOpen,setReportOpen]=useState(false),[reason,setReason]=useState(reportReasons[0]),[detail,setDetail]=useState(''),[busy,setBusy]=useState(false)
   const [historyPreview,setHistoryPreview]=useState(null)
   const [wideReading,setWideReading]=useState(false)
@@ -602,7 +626,7 @@ function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,on
     while(cursor&&iterations++<12){parents.unshift(cursor);cursor=byId.get(cursor.parent_work_id)}
     return parents.map(p=><React.Fragment key={p.id}><span> › </span><button type="button" onClick={()=>onOpenTreeWork(p.id)}>{p.title}</button></React.Fragment>)
   })()}<span> › {work.title}</span></nav>}
-  <div className="work-toolbar">{isOwn&&PUBLIC_WORK_STATUSES.includes(work.status)&&<button className="button light small" onClick={onManageVisibility}>公開設定</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<button className="button primary small" onClick={shareWork}><LinkIcon size={15}/>作品のURLを共有</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<WorkExportLinks workId={work.id}/>}<button className="button light small" onClick={onCompare}><GitCompareArrows size={15}/>この作品を比較</button>{(isPublicWork(work)||isOwn)&&<button className="button light small" onClick={onParallel}><BookOpen size={15}/>並べて読む</button>}{editable&&<><button className="button light small" onClick={onEdit}><PenLine size={15}/>編集する</button><button className="button ghost-danger small" onClick={onDelete}>削除</button></>}{isOwn&&work.status==='published'&&<><button className="button light small" onClick={onRevise}><PenLine size={15}/>改訂版を書く</button><button className="button ghost-danger small" onClick={()=>onRequest('delete')}>削除申請</button></>}{configured&&isPublicWork(work)&&user&&!isOwn&&<button className="button light small" onClick={()=>setReportOpen(x=>!x)}><Flag size={14}/>通報</button>}</div>
+  <div className="work-toolbar">{configured&&isOwn&&<button className="button light small" onClick={onCollaborate}>共同編集</button>}{configured&&!isOwn&&isPublicWork(work)&&<button className="button light small" onClick={onMessage}>作者へメッセージ</button>}{isOwn&&PUBLIC_WORK_STATUSES.includes(work.status)&&<button className="button light small" onClick={onManageVisibility}>公開設定</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<button className="button primary small" onClick={shareWork}><LinkIcon size={15}/>作品のURLを共有</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<WorkExportLinks workId={work.id}/>}<button className="button light small" onClick={onCompare}><GitCompareArrows size={15}/>この作品を比較</button>{(isPublicWork(work)||isOwn)&&<button className="button light small" onClick={onParallel}><BookOpen size={15}/>並べて読む</button>}{editable&&<><button className="button light small" onClick={onEdit}><PenLine size={15}/>編集する</button><button className="button ghost-danger small" onClick={onDelete}>削除</button></>}{isOwn&&work.status==='published'&&<><button className="button light small" onClick={onRevise}><PenLine size={15}/>改訂版を書く</button><button className="button ghost-danger small" onClick={()=>onRequest('delete')}>削除申請</button></>}{configured&&isPublicWork(work)&&user&&!isOwn&&<button className="button light small" onClick={()=>setReportOpen(x=>!x)}><Flag size={14}/>通報</button>}</div>
   {reportOpen&&<form className="report-box" onSubmit={doReport}><label>通報理由<select value={reason} onChange={e=>setReason(e.target.value)}>{reportReasons.map(s=><option key={s}>{s}</option>)}</select></label><label>補足（任意）<textarea maxLength={1000} value={detail} onChange={e=>setDetail(e.target.value)}/></label><button className="button primary small" disabled={busy}>通報を送信</button></form>}
   <div className="reading-controls" aria-label="本文の文字サイズ"><span>本文の文字サイズ</span><button className="button light small" type="button" onClick={()=>setReaderSize(v=>Math.max(12,v-2))} disabled={readerSize<=12} aria-label="本文を小さく">A−</button><strong aria-live="polite">{readerSize}px</strong><button className="button light small" type="button" onClick={()=>setReaderSize(v=>Math.min(26,v+2))} disabled={readerSize>=26} aria-label="本文を大きく">A＋</button><button className="text-action" type="button" onClick={()=>setReaderSize(16)}>標準に戻す</button><button type="button" className="button light small" aria-pressed={wideReading} onClick={()=>setWideReading(v=>!v)}>{wideReading?'本文の幅を戻す':'本文を横に広げる'}</button></div>
   <ReadingNavigation ownerId={user?.id&&work.author_id===user.id?user.id:null} work={work} nodes={treeNodes} onOpen={onOpenTreeWork}/><div className="work-layout"><section><div className="eyebrow">{work.node_kind==='collection'?'COLLECTION / INTRO':'TEXT / ARTICLE'}</div>{work.body?.trim() ? <CollapsibleBody key={work.id} defaultOpen={work.node_kind!=='collection'}><ReaderPartBoundary key={`body-${work.id}`} fallback={<pre className="reader-raw-body">{work.body}</pre>}><RichBody screenplay={isScreenplay(work)} source={work.body} fontSize={readerSize} onAnnotationClick={(isPublicWork(work)||isOwn) ? number => onAnnotationClick(work.id,number) : undefined}/></ReaderPartBoundary></CollapsibleBody> : !isPublicWork(work) && <p className="muted">この項目には本文がありません。</p>}<ReaderPartBoundary key={`desc-${work.id}`} fallback={<p role="alert">下位作品を表示できませんでした。ページを再読み込みしてください。</p>}><DescendantBodies rootWorkId={work.id} treeNodes={treeNodes} fontSize={readerSize} enabled={isPublicWork(work)||isOwn} ownerId={isOwn?user.id:null} onOpen={onOpenTreeWork} onAnnotationClick={onAnnotationClick}/></ReaderPartBoundary></section><aside className="work-sidebar"><h3>{work.node_kind==='collection'?'グループ全体が問うこと':'作品の問い'}</h3><p>{work.question||'未記載'}</p><h3>先行作品から受け継ぐもの</h3><p>{work.inheritance||'未記載'}</p><h3>新たに試みること</h3><p>{work.novelty||'未記載'}</p><ReaderPartBoundary key={`references-${work.id}`}> <DescendantReferences onOpen={onOpenTreeWork} workId={work.id} rootWork={work} ownReferences={work.work_references||[]} ownerWorks={isOwn?treeNodes.filter(w=>w.author_id===user.id):null} enabled={isPublicWork(work)||isOwn}/></ReaderPartBoundary><ReaderPartBoundary key={`community-${work.id}`}><CommunityReferences workId={isPublicWork(work)?work.id:null} user={user} onLogin={onLogin}/></ReaderPartBoundary><p className="hint">これらの記述は投稿者／入力・構成者による解釈や仮説であり、原著者の見解や独創性を運営が保証するものではありません。</p></aside></div>
@@ -615,10 +639,10 @@ function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,on
   </div></article></div>
 }
 
-function WorkForm({initial,initialParent=null,initialKind='work',parentOptions=[],user,onSubmit,onAutoSave,disabled,onCancel,registerExit,onPublicationModeChange,revisionMode=false,initialChangeNote=''}){
+function WorkForm({quotaUsage,initial,initialParent=null,initialKind='work',parentOptions=[],user,onSubmit,onAutoSave,disabled,onCancel,registerExit,onPublicationModeChange,revisionMode=false,initialChangeNote=''}){
   const [basicInfoOpen,setBasicInfoOpen]=useState(()=>!initial?.id||initial?.node_kind==='collection')
   const cacheKey=draftCacheKey(user?.id,initial?.id,revisionMode)
-  const restored=useRef(getDraftCache(cacheKey,initial?.updated_at))
+  const restored=useRef(initial?._collaborationImport?null:getDraftCache(cacheKey,initial?.updated_at))
   const [fields,setFields]=useState(()=>attachmentFields(restored.current?.fields|| (initial?{...emptyWork,...initial,section:categoryOf(initial),contributor_credit:initial.contributor_credit||''}:{...emptyWork,node_kind:initialKind,...(initialParent?{parent_work_id:initialParent.id,pen_name:initialParent.pen_name,contributor_credit:initialParent.contributor_credit||'',section:categoryOf(initialParent),genre:initialParent.genre}:{} )})))
   const [refs,setRefs]=useState(()=>restored.current?.refs?.map(unpackReference)||initial?.work_references?.map(ref=>({...unpackReference(ref),relation:ref.relation||'',url:ref.url||''}))||[])
   const [changeNote,setChangeNote]=useState(restored.current?.changeNote??initialChangeNote)
@@ -668,8 +692,8 @@ function WorkForm({initial,initialParent=null,initialKind='work',parentOptions=[
     update('body',fields.body.slice(0,position)+'**'+fields.body.slice(position))
     requestAnimationFrame(()=>{field?.focus();field?.setSelectionRange(position+2,position+2)})
   }
-  const update=(key,value)=>setFields(o=>{const next={...o,[key]:value};if(joinAttachments(next.body,next.attachments).length>200000){alert('本文と添付資料の合計が保存上限を超えます。画像やコードを減らしてください。');return o}return next})
-  const addAttachment=a=>setFields(o=>{const attachments=[...(o.attachments||[]),a];if(attachments.length>10||joinAttachments(o.body,attachments).length>200000){alert('添付資料は10件まで、本文との合計は20万文字分までです。画像やコードを減らしてください。');return o}return {...o,attachments}})
+  const update=(key,value)=>setFields(o=>{const next={...o,[key]:value};if(joinAttachments(next.body,next.attachments).length>WORK_STORAGE_LIMIT){alert('本文と添付資料の合計が200万文字分を超えます。添付を別の本文やファイルに分けてください。');return o}return next})
+  const addAttachment=a=>setFields(o=>{const attachments=[...(o.attachments||[]),a];if(attachments.length>10||joinAttachments(o.body,attachments).length>WORK_STORAGE_LIMIT){alert('添付資料は10件まで、本文との合計は200万文字分までです。画像やコードを減らしてください。');return o}return {...o,attachments}})
   async function insertMarkdownFile(event) {
     const file=event.target.files?.[0]
     event.target.value=''
@@ -908,7 +932,7 @@ function WorkForm({initial,initialParent=null,initialKind='work',parentOptions=[
     {initial?.scheduled_publish_at&&!reservePublication&&<p className="hint">登録済みの予約を取り消す場合は「自分の作品」の予約設定を開いてください。</p>}
   </div>}
   {!revisionMode&&<div className="editor-section publish-choice"><div className="section-small">04 / 公開方法</div><div className="publish-choice-options"><label className={publicationMode==='open'?'publish-option active':'publish-option'}><input type="radio" name="publication-mode" checked={publicationMode==='open'} onChange={()=>setPublicationMode('open')}/><span><strong>自由公開（審査なし）</strong><small>新規性・厳密さの説明なしで、すぐ公開。作者が直接編集できます。</small></span></label><label className={publicationMode==='unlisted'?'publish-option active':'publish-option'}><input type="radio" name="publication-mode" checked={publicationMode==='unlisted'} onChange={()=>setPublicationMode('unlisted')}/><span><strong>限定公開</strong><small>専用URLを知っている人が閲覧・PDF印刷・ファイル保存できます。</small></span></label><label className={publicationMode==='pending'?'publish-option active':'publish-option'}><input type="radio" name="publication-mode" disabled={isEverFree} checked={publicationMode==='pending'} onChange={()=>setPublicationMode('pending')}/><span><strong>審査付き公開</strong><small>管理者の確認後に公開。改訂時も再審査を行います。</small></span></label></div>{isEverFree&&<p className="hint">この作品は自由公開として登録済みのため、審査付き公開には切り替えできません。審査を希望する場合は別の新規作品として投稿してください。</p>}</div>}
-  <>{!revisionMode&&<details className="hint"><summary>投稿上限について</summary><p>{dailyLimitText}</p></details>}<div className="editor-actions"><p className="hint">{revisionMode?'改訂案は承認まで非公開です。差し戻された場合は再編集できます。':'自由公開は運営による事前審査・品質保証ではありません。著作権・個人情報・利用規約を守ってください。'}</p><div><button className="button light" type="button" onClick={leaveEditor}>執筆を終える</button><span className={'auto-save-status '+saveState} role="status" aria-live="polite">{saveState==='saved'?'クラウドに自動保存済み':saveState==='saving'?'クラウドへ保存中…':saveState==='error'?'自動保存に失敗しました':saveState==='local'?'この端末に一時保存中（公開は未反映）':'入力内容を一時保存中…'}{saveError&&<span className="auto-save-error">{saveError}</span>}</span><button className="button primary" disabled={disabled} type="submit"><PenLine size={15}/>{disabled?'保存中…':!revisionMode&&publicationMode==='unlisted'?'限定公開で保存':!revisionMode&&reservePublication?'予約を保存':revisionMode||publicationMode==='pending'?'審査へ提出':'審査なしで公開'}</button></div></div></></form>
+  <>{!revisionMode&&<DailyQuotaNotice usage={quotaUsage}/>}<div className="editor-actions"><p className="hint">{revisionMode?'改訂案は承認まで非公開です。差し戻された場合は再編集できます。':'自由公開は運営による事前審査・品質保証ではありません。著作権・個人情報・利用規約を守ってください。'}</p><div><button className="button light" type="button" onClick={leaveEditor}>執筆を終える</button><span className={'auto-save-status '+saveState} role="status" aria-live="polite">{saveState==='saved'?'クラウドに自動保存済み':saveState==='saving'?'クラウドへ保存中…':saveState==='error'?'自動保存に失敗しました':saveState==='local'?'この端末に一時保存中（公開は未反映）':'入力内容を一時保存中…'}{saveError&&<span className="auto-save-error">{saveError}</span>}</span><button className="button primary" disabled={disabled} type="submit"><PenLine size={15}/>{disabled?'保存中…':!revisionMode&&publicationMode==='unlisted'?'限定公開で保存':!revisionMode&&reservePublication?'予約を保存':revisionMode||publicationMode==='pending'?'審査へ提出':'審査なしで公開'}</button></div></div></></form>
 }
 function Field({label,children}){return <label className="field"><span>{label}</span>{children}</label>}
 
