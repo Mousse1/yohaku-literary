@@ -1,3 +1,4 @@
+import {collaborationProject} from './collaborationProject'
 import {rememberedExpanded,rememberExpansion} from './ownerExpansion.js'
 import UnlistedShare from './UnlistedShare.jsx'
 import PublicationSchedule from './PublicationSchedule.jsx'
@@ -17,7 +18,7 @@ const updatedFmt = date => date ? new Date(date).toLocaleString('ja-JP',{year:'n
 
 export default function MyWorkLibrary({
   works = [], revisions = [], requests = [], busy = false, userId = null,
-  onScheduleSaved, onVisibility, onPublishBranch, onRead, onCreateChild, onEdit, onDelete, onRevise, onRequest, onCancelRequest, onReorderChildren,
+  collaborationProjects=[], onLeaveProject, onScheduleSaved, onVisibility, onPublishBranch, onRead, onCreateChild, onEdit, onDelete, onRevise, onRequest, onCancelRequest, onReorderChildren,
 }) {
   // Start everyone on saved manual order once; later explicit choices persist.
   const sortPrefKey=`yohaku:owner-child-sort:v7_7_1:${userId||'guest'}`
@@ -119,16 +120,16 @@ export default function MyWorkLibrary({
           {isGroup&&hasChildren&&publicStatus(w.status)&&<button type="button" className="text-action" disabled={busy} onClick={()=>onPublishBranch(w)}>下位にも公開を適用</button>}
           {['draft','pending','rejected','open'].includes(w.status)&&<>
             <button className="text-action" onClick={()=>onEdit(w)}>編集</button>
-            <button className="text-action dangerous" disabled={busy} onClick={()=>onDelete(w)}>削除</button>
+            <button className="text-action dangerous" disabled={busy} onClick={()=>collaborationProject(w,works,collaborationProjects)?onLeaveProject(collaborationProject(w,works,collaborationProjects)):onDelete(w)}>{collaborationProject(w,works,collaborationProjects)?'プロジェクトを降りる':'削除'}</button>
           </>}
           {w.status==='published'&&<>
             <button className="text-action" onClick={()=>onRevise(w)}>{revision?'改訂案を編集':'改訂版を書く'}</button>
             {!activeRequest&&<>
   
-              <button className="text-action dangerous" disabled={busy} onClick={()=>onRequest(w,'delete')}>削除を申請</button>
+              <button className="text-action dangerous" disabled={busy} onClick={()=>collaborationProject(w,works,collaborationProjects)?onLeaveProject(collaborationProject(w,works,collaborationProjects)):onRequest(w,'delete')}>{collaborationProject(w,works,collaborationProjects)?'プロジェクトを降りる':'削除を申請'}</button>
             </>}
           </>}
-          {w.status==='hidden'&&!activeRequest&&<button className="text-action dangerous" disabled={busy} onClick={()=>onRequest(w,'delete')}>削除を申請</button>}
+          {w.status==='hidden'&&!activeRequest&&<button className="text-action dangerous" disabled={busy} onClick={()=>collaborationProject(w,works,collaborationProjects)?onLeaveProject(collaborationProject(w,works,collaborationProjects)):onRequest(w,'delete')}>{collaborationProject(w,works,collaborationProjects)?'プロジェクトを降りる':'削除を申請'}</button>}
         </div>
       </div>
       {hasChildren&&expanded&&<ul className="owner-tree-children">{node.children.map((child,i)=>renderNode(child,node.children,i))}</ul>}

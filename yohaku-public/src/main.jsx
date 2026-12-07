@@ -1,3 +1,4 @@
+import {collaborationProject} from './collaborationProject'
 import ProfileSettings from './ProfileSettings'
 import {profileAuthorName} from './profileDefaults'
 import Collaboration from './Collaboration'
@@ -106,6 +107,7 @@ function App(){
   const [isMod,setMod] = useState(false)
   const [works,setWorks] = useState(configured?[]:demoWorks.filter(w=>!w.parent_work_id))
   const [mine,setMine] = useState([])
+  const [collaborationProjects,setCollaborationProjects] = useState([])
   const [creationParent,setCreationParent] = useState(null)
   const [creationKind,setCreationKind] = useState('work')
   const [treeIndex,setTreeIndex] = useState([])
@@ -180,15 +182,15 @@ function App(){
     setTreeIndex(collected)
   },[])
   const loadMine = useCallback(async ()=>{
-    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);setDailyUsage(null);return}
-    const [w,v,r,q]=await Promise.all([
+    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);setDailyUsage(null);setCollaborationProjects([]);return}
+    const [w,v,r,q,c]=await Promise.all([
       supabase.from('works').select('*,work_references(*)').eq('author_id',user.id).order('created_at',{ascending:false}).limit(1000),
       supabase.from('work_revisions').select('*').eq('author_id',user.id).in('status',['draft','pending','rejected']).order('updated_at',{ascending:false}).limit(100),
       supabase.from('publication_requests').select('*').eq('author_id',user.id).order('created_at',{ascending:false}).limit(100),
-      supabase.rpc('my_daily_work_usage')
+      supabase.rpc('my_daily_work_usage'),supabase.rpc('my_collaboration_projects')
     ])
     if(w.error||v.error||r.error){setNotice('自分の作品を取得できません。Supabaseの改訂機能用SQLが反映されているか確認してください。');return}
-    setDailyUsage(q.error?null:q.data)
+    setDailyUsage(q.error?null:q.data);setCollaborationProjects(c.error?[]:c.data||[])
     setMine(w.data||[]);setMyRevisions(v.data||[]);setMyRequests(r.data||[])
   },[user?.id])
   useEffect(()=>{
@@ -350,6 +352,7 @@ function App(){
     flash('現在公開されている作品だけ非公開にできます。')
   }
   const deleteWork = async work => {
+    {const r=await supabase.rpc('my_collaboration_projects');if(r.error){flash(messageFor(r.error));return}const project=collaborationProject(work,mine,r.data||[]);if(project){setCollaborationWork(project);navigate('collaborate');return}}
     if(!confirm(`「${work.title}」を削除します。復元できません。続けますか？`))return
     setLoading(true);const {error}=await supabase.from('works').delete().eq('id',work.id)
     setLoading(false)
@@ -424,7 +427,7 @@ function App(){
     const work=route==='revise'?revisionEditing?.work:route==='submit'?editing:null
     if(user?.id&&work?.id)rememberEditedPath(user.id,work,[...treeIndex,...mine])
   },[route,editing,revisionEditing,user?.id,mine,treeIndex])
-  const workDialog = selected && <ReaderErrorBoundary key={selected.id} resetKey={selected.id} work={selected} treeNodes={treeIndex} onBack={()=>navigate('explore')}><WorkDialog key={selected.id} asPage={route==='work'} work={selected} user={user} notes={notes} revisions={revisions} onClose={()=>route==='work'?navigate('explore'):setSelected(null)} onCompare={()=>compareWork(selected)} onParallel={()=>parallelWork(selected)} onAnnotationClick={parallelAnnotation} onLogin={()=>setAuthOpen(true)} onReload={()=>loadWorkExtras(selected.id)} flash={flash} onEdit={()=>{setEditing(selected);navigate('submit')}} onMessage={()=>{setMessageWork(selected);navigate('messages')}} onCollaborate={()=>{setCollaborationWork(selected);navigate('collaborate')}} onManageVisibility={()=>navigate('mine')} onRevise={()=>editPublished(selected)} onRequest={action=>requestAction(selected,action)} onDelete={()=>deleteWork(selected)} treeNodes={user?.id&&selected.author_id===user.id?[...treeIndex.filter(w=>!mine.some(m=>m.id===w.id)),...mine]:treeIndex} onOpenTreeWork={openWorkId} onCreateChild={kind=>createChild(selected,kind)}/></ReaderErrorBoundary>
+  const workDialog = selected && <ReaderErrorBoundary key={selected.id} resetKey={selected.id} work={selected} treeNodes={treeIndex} onBack={()=>navigate('explore')}><WorkDialog key={selected.id} asPage={route==='work'} work={selected} user={user} notes={notes} revisions={revisions} onClose={()=>route==='work'?navigate('explore'):setSelected(null)} onCompare={()=>compareWork(selected)} onParallel={()=>parallelWork(selected)} onAnnotationClick={parallelAnnotation} onLogin={()=>setAuthOpen(true)} onReload={()=>loadWorkExtras(selected.id)} flash={flash} onEdit={()=>{setEditing(selected);navigate('submit')}} onMessage={()=>{setMessageWork(selected);navigate('messages')}} onCollaborate={()=>{setCollaborationWork(collaborationProject(selected,mine,collaborationProjects)||selected);navigate('collaborate')}} onManageVisibility={()=>navigate('mine')} onRevise={()=>editPublished(selected)} onRequest={action=>requestAction(selected,action)} onDelete={()=>deleteWork(selected)} isProject={!!collaborationProject(selected,mine,collaborationProjects)} treeNodes={user?.id&&selected.author_id===user.id?[...treeIndex.filter(w=>!mine.some(m=>m.id===w.id)),...mine]:treeIndex} onOpenTreeWork={openWorkId} onCreateChild={kind=>createChild(selected,kind)}/></ReaderErrorBoundary>
 
   return <>
     <header className="header"><div className="container header-inner">
@@ -471,7 +474,7 @@ function App(){
       <div className="comparison-label">参考文献・関連作品</div><div>{left.work_references?.length?left.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div><div>{right.work_references?.length?right.work_references.map(r=><div key={r.id} className="comp-ref">{r.title}</div>):'—'}</div></div></>}
     </main>}
     {route==='profile'&&<ProfileSettings key={user?.id||'guest'} user={user} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)}/>}
-    {route==='collaborate'&&<Collaboration key={user?.id||'guest'} user={user} works={mine} initialWork={collaborationWork} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)} onApply={(id,data)=>{
+    {route==='collaborate'&&<Collaboration key={user?.id||'guest'} user={user} works={mine} initialWork={collaborationWork} onLeft={async()=>{setCollaborationWork(null);setSelected(null);setEditing(null);await Promise.all([loadMine(),loadPublished(),loadTree()])}} guardRef={socialGuard} onLogin={()=>setAuthOpen(true)} onApply={(id,data)=>{
       const original=mine.find(w=>w.id===id);if(!original){flash('元の作品を読み直してください。');return}
       const imported={...original,...data.snapshot,work_references:data.refs,_collaborationImport:true}
       if(original.status==='published'){setRevisionEditing({work:imported,revision:null});navigate('revise')}
@@ -508,7 +511,7 @@ function App(){
     </main>}
     {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><DailyQuotaNotice usage={dailyUsage}/><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" onClick={()=>navigate('profile')}>プロフィール設定</button><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
       {!mine.length ? <div className="empty">まだ投稿作品がありません。</div> : <MyWorkLibrary key={user?.id||'guest'}
-        onScheduleSaved={async()=>{await Promise.all([loadMine(),loadPublished(),loadTree()])}} works={mine} revisions={myRevisions} requests={myRequests} busy={loading} userId={user?.id}
+        onScheduleSaved={async()=>{await Promise.all([loadMine(),loadPublished(),loadTree()])}} works={mine} collaborationProjects={collaborationProjects} onLeaveProject={w=>{setCollaborationWork(w);navigate('collaborate')}} revisions={myRevisions} requests={myRequests} busy={loading} userId={user?.id}
         onVisibility={async(work,makePublic)=>{
           setLoading(true)
           try {
@@ -592,7 +595,7 @@ function WorkCard({work,onRead,onCompare,onParallel,demo,treeNodes=[],onOpenTree
   </article>
 }
 
-function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,onParallel,onAnnotationClick,onLogin,onReload,flash,onEdit,onRevise,onManageVisibility,onRequest,onDelete,treeNodes=[],onOpenTreeWork,onCreateChild,onMessage,onCollaborate}){
+function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,onParallel,onAnnotationClick,onLogin,onReload,flash,onEdit,onRevise,onManageVisibility,onRequest,onDelete,treeNodes=[],onOpenTreeWork,onCreateChild,onMessage,onCollaborate,isProject=false}){
   const [reportOpen,setReportOpen]=useState(false),[reason,setReason]=useState(reportReasons[0]),[detail,setDetail]=useState(''),[busy,setBusy]=useState(false)
   const [historyPreview,setHistoryPreview]=useState(null)
   const [wideReading,setWideReading]=useState(false)
@@ -623,7 +626,7 @@ function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,on
     while(cursor&&iterations++<12){parents.unshift(cursor);cursor=byId.get(cursor.parent_work_id)}
     return parents.map(p=><React.Fragment key={p.id}><span> › </span><button type="button" onClick={()=>onOpenTreeWork(p.id)}>{p.title}</button></React.Fragment>)
   })()}<span> › {work.title}</span></nav>}
-  <div className="work-toolbar">{configured&&isOwn&&!work.parent_work_id&&<button className="button light small" onClick={onCollaborate}>共同編集</button>}{configured&&isPublicWork(work)&&<button className="button light small" onClick={onMessage}>作者へメッセージ</button>}{isOwn&&PUBLIC_WORK_STATUSES.includes(work.status)&&<button className="button light small" onClick={onManageVisibility}>公開設定</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<WorkExportLinks workId={work.id}/>}<button className="button light small" onClick={onCompare}><GitCompareArrows size={15}/>この作品を比較</button>{(isPublicWork(work)||isOwn)&&<button className="button light small" onClick={onParallel}><BookOpen size={15}/>並べて読む</button>}{editable&&<><button className="button light small" onClick={onEdit}><PenLine size={15}/>編集する</button><button className="button ghost-danger small" onClick={onDelete}>削除</button></>}{isOwn&&work.status==='published'&&<><button className="button light small" onClick={onRevise}><PenLine size={15}/>改訂版を書く</button><button className="button ghost-danger small" onClick={()=>onRequest('delete')}>削除申請</button></>}{configured&&isPublicWork(work)&&user&&!isOwn&&<button className="button light small" onClick={()=>setReportOpen(x=>!x)}><Flag size={14}/>通報</button>}</div>
+  <div className="work-toolbar">{configured&&isOwn&&!work.parent_work_id&&<button className="button light small" onClick={onCollaborate}>共同編集</button>}{configured&&isPublicWork(work)&&<button className="button light small" onClick={onMessage}>作者へメッセージ</button>}{isOwn&&PUBLIC_WORK_STATUSES.includes(work.status)&&<button className="button light small" onClick={onManageVisibility}>公開設定</button>}{configured&&isPublicWork(work)&&uuidPattern.test(work.id)&&<WorkExportLinks workId={work.id}/>}<button className="button light small" onClick={onCompare}><GitCompareArrows size={15}/>この作品を比較</button>{(isPublicWork(work)||isOwn)&&<button className="button light small" onClick={onParallel}><BookOpen size={15}/>並べて読む</button>}{editable&&<><button className="button light small" onClick={onEdit}><PenLine size={15}/>編集する</button><button className="button ghost-danger small" onClick={onDelete}>{isProject?'プロジェクトを降りる':'削除'}</button></>}{isOwn&&work.status==='published'&&<><button className="button light small" onClick={onRevise}><PenLine size={15}/>改訂版を書く</button><button className="button ghost-danger small" onClick={()=>isProject?onCollaborate():onRequest('delete')}>{isProject?'プロジェクトを降りる':'削除申請'}</button></>}{configured&&isPublicWork(work)&&user&&!isOwn&&<button className="button light small" onClick={()=>setReportOpen(x=>!x)}><Flag size={14}/>通報</button>}</div>
   {reportOpen&&<form className="report-box" onSubmit={doReport}><label>通報理由<select value={reason} onChange={e=>setReason(e.target.value)}>{reportReasons.map(s=><option key={s}>{s}</option>)}</select></label><label>補足（任意）<textarea maxLength={1000} value={detail} onChange={e=>setDetail(e.target.value)}/></label><button className="button primary small" disabled={busy}>通報を送信</button></form>}
   <div className="reading-controls" aria-label="本文の文字サイズ"><span>本文の文字サイズ</span><button className="button light small" type="button" onClick={()=>setReaderSize(v=>Math.max(12,v-2))} disabled={readerSize<=12} aria-label="本文を小さく">A−</button><strong aria-live="polite">{readerSize}px</strong><button className="button light small" type="button" onClick={()=>setReaderSize(v=>Math.min(26,v+2))} disabled={readerSize>=26} aria-label="本文を大きく">A＋</button><button className="text-action" type="button" onClick={()=>setReaderSize(16)}>標準に戻す</button><button type="button" className="button light small" aria-pressed={wideReading} onClick={()=>setWideReading(v=>!v)}>{wideReading?'本文の幅を戻す':'本文を横に広げる'}</button></div>
   <ReadingNavigation ownerId={user?.id&&work.author_id===user.id?user.id:null} work={work} nodes={treeNodes} onOpen={onOpenTreeWork}/><div className="work-layout"><section><div className="eyebrow">{work.node_kind==='collection'?'COLLECTION / INTRO':'TEXT / ARTICLE'}</div>{work.body?.trim() ? <CollapsibleBody key={work.id} defaultOpen={work.node_kind!=='collection'}><ReaderPartBoundary key={`body-${work.id}`} fallback={<pre className="reader-raw-body">{work.body}</pre>}><RichBody screenplay={isScreenplay(work)} source={work.body} fontSize={readerSize} onAnnotationClick={(isPublicWork(work)||isOwn) ? number => onAnnotationClick(work.id,number) : undefined}/></ReaderPartBoundary></CollapsibleBody> : !isPublicWork(work) && <p className="muted">この項目には本文がありません。</p>}<ReaderPartBoundary key={`desc-${work.id}`} fallback={<p role="alert">下位作品を表示できませんでした。ページを再読み込みしてください。</p>}><DescendantBodies rootWorkId={work.id} treeNodes={treeNodes} fontSize={readerSize} enabled={isPublicWork(work)||isOwn} ownerId={isOwn?user.id:null} onOpen={onOpenTreeWork} onAnnotationClick={onAnnotationClick}/></ReaderPartBoundary></section><aside className="work-sidebar"><h3>{work.node_kind==='collection'?'グループ全体が問うこと':'作品の問い'}</h3><p>{work.question||'未記載'}</p><h3>先行作品から受け継ぐもの</h3><p>{work.inheritance||'未記載'}</p><h3>新たに試みること</h3><p>{work.novelty||'未記載'}</p><ReaderPartBoundary key={`references-${work.id}`}> <DescendantReferences onOpen={onOpenTreeWork} workId={work.id} rootWork={work} ownReferences={work.work_references||[]} ownerWorks={isOwn?treeNodes.filter(w=>w.author_id===user.id):null} enabled={isPublicWork(work)||isOwn}/></ReaderPartBoundary><ReaderPartBoundary key={`community-${work.id}`}><CommunityReferences workId={isPublicWork(work)?work.id:null} user={user} onLogin={onLogin}/></ReaderPartBoundary><p className="hint">これらの記述は投稿者／入力・構成者による解釈や仮説であり、原著者の見解や独創性を運営が保証するものではありません。</p></aside></div>
