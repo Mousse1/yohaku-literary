@@ -10,7 +10,7 @@ self.onmessage=async({data})=>{
   postMessage({type:'status',text:'必要なライブラリを読み込んでいます…'});
   await py.loadPackagesFromImports(data.code);
   // Always use a non-interactive backend when matplotlib is installed.
-  if(py.loadedPackages.matplotlib)await py.runPythonAsync("import matplotlib\nmatplotlib.use('agg', force=True)\nimport matplotlib.pyplot as _yh_plt, io as _yh_io, base64 as _yh_b64, json as _yh_json\n_yh_figures = {}\ndef _yh_capture(*args, **kwargs):\n    for _number in _yh_plt.get_fignums():\n        _figure = _yh_plt.figure(_number)\n        if _figure not in _yh_figures and len(_yh_figures) >= 3:\n            continue\n        _buffer = _yh_io.BytesIO()\n        _figure.savefig(_buffer, format='png', dpi=65)\n        _yh_figures[_figure] = _yh_b64.b64encode(_buffer.getvalue()).decode('ascii')\n_yh_plt.show = _yh_capture\n");
+  if(py.loadedPackages.matplotlib)await py.runPythonAsync("import matplotlib\nmatplotlib.use('agg', force=True)\nimport matplotlib.pyplot as _yh_plt, io as _yh_io, base64 as _yh_b64, json as _yh_json\n_yh_figures = {}\ndef _yh_capture(*args, **kwargs):\n    for _number in _yh_plt.get_fignums():\n        _figure = _yh_plt.figure(_number)\n        if _figure not in _yh_figures and len(_yh_figures) >= 3:\n            continue\n        _buffer = _yh_io.BytesIO()\n        _figure.savefig(_buffer, format='png', dpi=_figure.dpi)\n        _yh_figures[_figure] = _yh_b64.b64encode(_buffer.getvalue()).decode('ascii')\n_yh_plt.show = _yh_capture\n");
   text='';
   postMessage({type:'running'});
   const value=await py.runPythonAsync(data.code);
