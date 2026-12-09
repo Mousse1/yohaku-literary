@@ -27,13 +27,52 @@
       .controls,noscript{display:none}#print-source[hidden]{display:none}
       @page{size:A4;margin:0;@bottom-center{content:none}@bottom-right{content:none}}
     }`;
-  const updatePosition = () => { document.documentElement.dataset.pageNumberPosition = position.value; };
+  const standardNumberStyle=document.createElement('style');
+  standardNumberStyle.setAttribute('data-pagedjs-ignore','');
+  const updatePosition = () => {
+    document.documentElement.dataset.pageNumberPosition = position.value;
+    standardNumberStyle.textContent=`@media print{@page{@bottom-center{content:${position.value==='bottom-center'?'counter(page)':'none'}}@bottom-right{content:${position.value==='bottom-right'?'counter(page)':'none'}}}}`;
+  };
   position.addEventListener('change', updatePosition);
   updatePosition();
   const settings = ['print-break-mode','print-font-size','print-density','print-reference-position','print-toc-numbers'].map(id=>document.getElementById(id));
   let previewer=null, running=false, requested=false;
+  const fallbackStyle=document.createElement('style');
+  fallbackStyle.setAttribute('data-pagedjs-ignore','');
+  const fallbackButton=document.createElement('button');
+  fallbackButton.type='button';fallbackButton.textContent='全文を標準方式で印刷';
+  button.after(fallbackButton);
+  let standardOnly=false;
   // Keep a detached original: each new layout starts from the complete manuscript.
   source.remove();
+  function cleanPreview() {
+    if(previewer){previewer.chunker.destroy();previewer.polisher.destroy();previewer=null;}
+    output.replaceChildren();fallbackStyle.remove();standardNumberStyle.remove();
+  }
+  function showStandard(content,reason) {
+    cleanPreview();
+    standardOnly=true;
+    fallbackButton.textContent='目次のページ番号付きに戻す';
+    // Native browser pagination receives the complete source, never incomplete page fragments.
+    content.querySelectorAll('.toc-page-number').forEach(link=>link.classList.remove('toc-page-number'));
+    output.append(content);
+    fallbackStyle.textContent=layoutCss()+`
+      #print-pages .sheet{max-width:210mm;padding:19mm 18mm;margin:12px auto}
+      .toc-items a::after{content:none!important}
+      .print-markdown table,.print-markdown tbody{break-inside:auto}
+      .print-markdown tr{break-inside:auto}
+      #print-pages .sheet,.body-section,.print-markdown{height:auto;max-height:none;overflow:visible}
+      @media print{.controls,noscript{display:none!important}html,body{background:white}
+        #print-pages .sheet{max-width:none;margin:0;padding:0;box-shadow:none}
+        @page{size:A4;margin:19mm 18mm;@bottom-right{content:none}}
+      }`;
+    // displayStyle's zero page margins belong only to pre-paginated output.
+    displayStyle.remove();document.head.append(fallbackStyle,standardNumberStyle);
+    document.documentElement.dataset.pagination='standard';
+    status.textContent=reason+' 全文を標準方式で印刷できます。この方式では目次のページ番号は省略します。';
+    button.disabled=false;
+  }
+  fallbackButton.addEventListener('click',()=>{standardOnly=!standardOnly;fallbackButton.textContent=standardOnly?'目次のページ番号付きに戻す':'全文を標準方式で印刷';paginate();});
   function layoutCss() {
     const [modeControl,sizeControl,densityControl]=settings;
     const mode=modeControl.value;
@@ -96,16 +135,15 @@
     if(running)return;
     running=true;
     button.disabled=true;
+    fallbackButton.disabled=true;
     for(const control of settings)control.disabled=true;
     try {
-      if (!window.PagedModule?.Previewer) throw new Error('pagination unavailable');
       await document.fonts.ready;
       while(requested){
         requested=false;
         document.documentElement.dataset.pagination='loading';
         status.textContent='設定に合わせてページと目次を計算しています…';
-        if(previewer){previewer.chunker.destroy();previewer.polisher.destroy();}
-        output.replaceChildren();
+        cleanPreview();
         const content=source.cloneNode(true);
         content.removeAttribute('id');
         placeReferences(content);
@@ -117,8 +155,17 @@
         records.forEach((record,index)=>record.classList.toggle('print-page-start',index>0 &&
           !records[index-1].classList.contains('is-heading-only') &&
           (mode==='item'||mode==='file'&&record.classList.contains('file-start'))));
-        previewer=new PagedModule.Previewer();
-        await previewer.preview(content,[{[window.location.href]:layoutCss()}],output);
+        const complete=content.cloneNode(true);
+        if(standardOnly||!window.PagedModule?.Previewer||!window.YohakuPrintIntegrity){showStandard(complete,'標準のページ分割を使用しています。');return;}
+        // Decode images and wait for fonts again after Markdown rendering, before measuring.
+        await Promise.all([...content.querySelectorAll('img')].map(img=>img.decode?.().catch(()=>{})));
+        const expected=window.YohakuPrintIntegrity.mark(content);
+        try {
+          previewer=new PagedModule.Previewer();
+          await previewer.preview(content,[{[window.location.href]:layoutCss()}],output);
+          const missing=window.YohakuPrintIntegrity.check(expected,output);
+          if(missing.length){console.warn('Print content verification failed',missing.length);showStandard(complete,'ページ分割で欠落やはみ出しを検出したため、元の全文に切り替えました。');return;}
+        }catch(error){console.error(error);showStandard(complete,'ページ分割が完了しなかったため、元の全文に切り替えました。');return;}
         document.head.appendChild(displayStyle);
       }
       document.documentElement.dataset.pagination='ready';
@@ -130,6 +177,7 @@
       console.error('Print pagination failed',error);
     } finally {
       running=false;
+      fallbackButton.disabled=false;
       for(const control of settings)control.disabled=false;
     }
   }
