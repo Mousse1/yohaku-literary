@@ -1,3 +1,4 @@
+import {loadOwnerIndex,loadOwnerDetail,readResult,ownerLoadMessage} from './ownerLoading.js'
 import {collaborationProject} from './collaborationProject'
 import ProfileSettings from './ProfileSettings'
 import {profileAuthorName} from './profileDefaults'
@@ -107,6 +108,10 @@ function App(){
   const [isMod,setMod] = useState(false)
   const [works,setWorks] = useState(configured?[]:demoWorks.filter(w=>!w.parent_work_id))
   const [mine,setMine] = useState([])
+  const [mineError,setMineError]=useState('')
+  const [mineLoading,setMineLoading]=useState(false)
+  const mineGeneration=useRef(0)
+  const ownerIdentity=useRef(null)
   const [collaborationProjects,setCollaborationProjects] = useState([])
   const [creationParent,setCreationParent] = useState(null)
   const [creationKind,setCreationKind] = useState('work')
@@ -182,17 +187,34 @@ function App(){
     setTreeIndex(collected)
   },[])
   const loadMine = useCallback(async ()=>{
-    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);setDailyUsage(null);setCollaborationProjects([]);return}
-    const [w,v,r,q,c]=await Promise.all([
-      supabase.from('works').select('*,work_references(*)').eq('author_id',user.id).order('created_at',{ascending:false}).limit(1000),
-      supabase.from('work_revisions').select('*').eq('author_id',user.id).in('status',['draft','pending','rejected']).order('updated_at',{ascending:false}).limit(100),
-      supabase.from('publication_requests').select('*').eq('author_id',user.id).order('created_at',{ascending:false}).limit(100),
-      supabase.rpc('my_daily_work_usage'),supabase.rpc('my_collaboration_projects')
-    ])
-    if(w.error||v.error||r.error){setNotice('自分の作品を取得できません。Supabaseの改訂機能用SQLが反映されているか確認してください。');return}
-    setDailyUsage(q.error?null:q.data);setCollaborationProjects(c.error?[]:c.data||[])
-    setMine(w.data||[]);setMyRevisions(v.data||[]);setMyRequests(r.data||[])
+    const generation=++mineGeneration.current;
+    setMineError('');
+    if(!configured||!user){setMine([]);setMyRevisions([]);setMyRequests([]);setDailyUsage(null);setCollaborationProjects([]);setMineLoading(false);return}
+    setMineLoading(true);
+    const current=()=>generation===mineGeneration.current&&ownerIdentity.current===user.id;
+    const tasks=[
+      [()=>loadOwnerIndex(supabase,user.id),setMine,'自分の作品'],
+      [()=>readResult(()=>supabase.from('work_revisions').select('id,work_id,status,review_note,updated_at').eq('author_id',user.id).in('status',['draft','pending','rejected']).order('updated_at',{ascending:false}).limit(100)),setMyRevisions,'改訂案'],
+      [()=>readResult(()=>supabase.from('publication_requests').select('*').eq('author_id',user.id).order('created_at',{ascending:false}).limit(100)),setMyRequests,'公開申請'],
+      [()=>readResult(()=>supabase.rpc('my_daily_work_usage')),setDailyUsage,null],
+      [()=>readResult(()=>supabase.rpc('my_collaboration_projects')),setCollaborationProjects,'共同編集']
+    ];
+    await Promise.all(tasks.map(async([get,set,label])=>{
+      const r=await get();if(!current())return;
+      if(r.error){if(label)setMineError(old=>[old,ownerLoadMessage(r.error,label)].filter(Boolean).join(' '));return}
+      set(r.data|| (label?[]:null));
+    }));
+    if(current())setMineLoading(false);
   },[user?.id])
+  useEffect(()=>{
+    ownerIdentity.current=user?.id||null;
+    setMine([]);setMyRevisions([]);setMyRequests([]);setCollaborationProjects([]);setDailyUsage(null);
+    return()=>{ownerIdentity.current=null;mineGeneration.current++};
+  },[user?.id]);
+  const editOwnerWork=async work=>{
+    try{const full=await loadOwnerDetail(supabase,user.id,work.id);if(ownerIdentity.current!==user.id)return;setEditing(full);navigate('submit')}
+    catch(error){flash(ownerLoadMessage(error,'編集する作品'))}
+  };
   useEffect(()=>{
     if(!configured||!user)return;let alive=true;
     const update=async()=>{const r=await supabase.rpc('my_daily_work_usage');if(alive&&!r.error)setDailyUsage(r.data)};
@@ -232,6 +254,10 @@ function App(){
   }
   useEffect(()=>{if(selected&&!isPublicWork(selected)&&selected.author_id!==user?.id)setSelected(null)},[user?.id]);
   const openWork = async work => {
+    if(configured&&work.author_id===user?.id&&work.body===undefined){
+      try{const full=await loadOwnerDetail(supabase,user.id,work.id);if(ownerIdentity.current!==user.id)return;work={...full,owner_private:work.owner_private||full.owner_private}}
+      catch(error){flash(ownerLoadMessage(error,'読む作品'));return}
+    }
     setSelected(work);setNotes([]);setRevisions([])
     if(configured&&isPublicWork(work)&&uuidPattern.test(work.id)){
       window.history.pushState({workId:work.id},'',makeWorkUrl(work.id))
@@ -275,7 +301,7 @@ function App(){
   },[route,pathWorkId,selected])
   const openWorkId = id => {
     const own=mine.find(w=>w.id===id&&w.author_id===user?.id);
-    if(own&&!isPublicWork(own)){setSelected(own);setNotes([]);setRevisions([]);loadWorkExtras(id);return}
+    if(own&&!isPublicWork(own)){openWork(own);return}
 
     if(!configured){
       const item=demoWorks.find(w=>w.id===id)
@@ -358,10 +384,14 @@ function App(){
     setLoading(false)
     if(error)flash(messageFor(error));else{setSelected(null);setEditing(null);flash('作品を削除しました。');await loadMine();await loadPublished();await loadTree()}
   }
-  const editPublished = work => {
-    const active=myRevisions.find(v=>v.work_id===work.id)
-    setRevisionEditing({work,revision:active||null})
-    navigate('revise')
+  const editPublished = async work => {
+    try{
+      const full=await loadOwnerDetail(supabase,user.id,work.id);
+      const r=await readResult(()=>supabase.from('work_revisions').select('*').eq('author_id',user.id).eq('work_id',work.id).in('status',['draft','pending','rejected']).order('updated_at',{ascending:false}).limit(1));
+      if(r.error)throw r.error;
+      if(ownerIdentity.current!==user.id)return;
+      setRevisionEditing({work:full,revision:r.data?.[0]||null});navigate('revise');
+    }catch(error){flash(ownerLoadMessage(error,'改訂する作品'))}
   }
   const saveRevision = async payload => {
     setLoading(true)
@@ -495,7 +525,7 @@ function App(){
           : unlisted ? await supabase.rpc('save_unlisted_work',{p_payload:workPayload}) : await supabase.rpc('save_work_v6',workPayload)
         setLoading(false)
         if(error){flash(messageFor(error));return false}
-        setEditing(null);setCreationParent(null);await loadMine();await loadPublished();await loadTree();flash(unlisted?'限定公開で保存しました。「自分の作品」から専用URLを共有できます。':scheduledPublishAt?'公開予約を保存しました。':payload.p_status==='draft'?'下書きを保存しました。':payload.p_status==='open'?'自由公開として掲載しました。':'審査待ちとして投稿しました。承認後に一般公開されます。');navigate('mine');return true
+        setEditing(null);setCreationParent(null);navigate('mine');flash(unlisted?'限定公開で保存しました。「自分の作品」から専用URLを共有できます。':scheduledPublishAt?'公開予約を保存しました。':payload.p_status==='draft'?'下書きを保存しました。':payload.p_status==='open'?'自由公開として掲載しました。':'審査待ちとして投稿しました。承認後に一般公開されます。');void Promise.all([loadMine(),loadPublished(),loadTree()]);return true
       }} disabled={loading} onCancel={()=>{setEditing(null);setCreationParent(null);navigate('mine')}}/>}
     </main>}
     {route==='revise'&&<main className="container page"><div className="eyebrow">REVISE / SUBMIT</div><h1 className="serif page-title">改訂版を提出する。</h1><p className="page-lead">旧版はそのまま一般公開されます。改訂案が承認されたときのみ、表示中の本文・参考文献が新版に切り替わります。旧版は読者が参照できる履歴として残ります。</p>
@@ -510,7 +540,7 @@ function App(){
       }} onSubmit={saveRevision} disabled={loading} onCancel={()=>{setRevisionEditing(null);navigate('mine')}}/>}
     </main>}
     {route==='mine'&&<main className="container page"><div className="eyebrow">MY LIBRARY</div><h1 className="serif page-title">自分の作品</h1><DailyQuotaNotice usage={dailyUsage}/><div className="section-heading"><p>{mine.length} 作品</p><div className="group-actions"><button className="button light" onClick={()=>navigate('profile')}>プロフィール設定</button><button className="button light" disabled={loading} onClick={()=>beginCreation('collection')}><FolderTree size={16}/> 最上位グループを作成</button><button className="button primary" disabled={loading} onClick={()=>beginCreation('work')}><Plus size={16}/>新しい作品を書く</button></div></div>
-      {!mine.length ? <div className="empty">まだ投稿作品がありません。</div> : <MyWorkLibrary key={user?.id||'guest'}
+      {mineError&&<div role="alert" className="hint">{mineError}<button className="button light small" disabled={mineLoading} onClick={loadMine}>再読み込み</button></div>}{!mine.length ? <div className="empty">{mineLoading?'作品一覧を読み込んでいます…':mineError?'一覧を取得できませんでした。再読み込みしてください。':'まだ投稿作品がありません。'}</div> : <MyWorkLibrary key={user?.id||'guest'}
         onScheduleSaved={async()=>{await Promise.all([loadMine(),loadPublished(),loadTree()])}} works={mine} collaborationProjects={collaborationProjects} onLeaveProject={w=>{setCollaborationWork(w);navigate('collaborate')}} revisions={myRevisions} requests={myRequests} busy={loading} userId={user?.id}
         onVisibility={async(work,makePublic)=>{
           setLoading(true)
@@ -532,7 +562,7 @@ function App(){
           }catch(error){flash(messageFor(error))}finally{setLoading(false)}
         }}
         onRead={openWork} onCreateChild={createChild}
-        onEdit={w=>{setEditing(w);navigate('submit')}} onDelete={deleteWork}
+        onEdit={editOwnerWork} onDelete={deleteWork}
         onRevise={editPublished} onRequest={requestAction} onCancelRequest={cancelRequest}
         onReorderChildren={async (parentId, orderedIds) => {
           if (!parentId || !user) throw new Error('グループにログインしてから並び替えてください。')
