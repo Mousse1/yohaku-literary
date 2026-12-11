@@ -19,6 +19,7 @@
   displayStyle.textContent = `
     #print-pages .pagedjs_page{background:white;margin:12px auto;box-shadow:0 6px 40px #0002}
     .controls{z-index:10}
+    .toc-items a.toc-page-number[data-print-toc-page]::after{content:attr(data-print-toc-page)!important}
     html:not([data-page-number-position="bottom-right"]) .pagedjs_margin-bottom-right .pagedjs_margin-content{visibility:hidden}
     html[data-page-number-position="bottom-right"] .pagedjs_margin-bottom-center .pagedjs_margin-content,
     html[data-page-number-position="none"] .pagedjs_margin-bottom-center .pagedjs_margin-content{visibility:hidden}
@@ -85,6 +86,11 @@
       .export-record .print-markdown{font-size:${size}pt;line-height:${density[0]};letter-spacing:${density[2]}}
       .export-record .print-markdown p{margin:0 0 ${density[1]}em;line-height:inherit}
       .export-record .print-markdown li{margin:${density[1]/2}em 0}
+      .print-markdown table.print-table-row{margin:0;break-inside:avoid}
+      .print-markdown table.print-table-first{margin-top:10pt}
+      .print-markdown table.print-table-last{margin-bottom:10pt}
+      .export-record.print-fragment{break-before:auto;margin-top:0}
+      .print-retry-start{break-before:page!important}
       .export-record .print-markdown h1{font-size:1.5em}.export-record .print-markdown h2{font-size:1.33em}.export-record .print-markdown h3{font-size:1.17em}
       .export-record .print-markdown h4,.export-record .print-markdown h5,.export-record .print-markdown h6{font-size:1em}
       ${[3,4,5,6,7,8].map(n=>'.export-record .print-markdown p.body-paragraph-gap-'+n+'{margin-bottom:'+n/2+'em}').join('')}
@@ -130,6 +136,26 @@
       }
     }
   }
+  function numberToc(plan) {
+    const pages=[...output.querySelectorAll('.pagedjs_page')];
+    for(const link of plan.querySelectorAll('.toc-items a')){
+      const id=link.getAttribute('href')?.slice(1);
+      if(!id)continue;
+      const target=plan.querySelector('#'+CSS.escape(id));
+      const heading=target?.closest('.export-record-header')?.querySelector('h1,h2,h3')||target?.querySelector('h1,h2,h3')||target;
+      const marker=heading?.dataset.printCheck;
+      const rendered=marker?[...output.querySelectorAll('[data-print-check="'+marker+'"]')].find(node=>node.textContent.trim()):output.querySelector('#'+CSS.escape(id));
+      const page=rendered?.closest('.pagedjs_page');
+      if(!page)throw Error('目次の開始位置を確認できませんでした。');
+      // Empty anchors can stay on a previous page when a heading moves. Attach
+      // the link destination and its printed number to the visible heading.
+      const anchor=output.querySelector('#'+CSS.escape(id));
+      if(anchor&&anchor!==rendered&&!anchor.contains(rendered))rendered.prepend(anchor);
+      for(const printed of output.querySelectorAll('.toc-items a')){
+        if(printed.getAttribute('href')==='#'+id&&printed.classList.contains('toc-page-number'))printed.dataset.printTocPage=String(pages.indexOf(page)+1);
+      }
+    }
+  }
   async function paginate() {
     requested=true;
     if(running)return;
@@ -156,15 +182,49 @@
           !records[index-1].classList.contains('is-heading-only') &&
           (mode==='item'||mode==='file'&&record.classList.contains('file-start'))));
         const complete=content.cloneNode(true);
+        // Give each table row its own breakable unit; keep every cell intact.
+        content.querySelectorAll('.print-markdown table').forEach(table=>{
+          const rows=[...table.rows];const fragment=document.createDocumentFragment();
+          rows.forEach((row,index)=>{const part=table.cloneNode(false);if(index)part.removeAttribute('id');part.classList.add('print-table-row');if(index===0)part.classList.add('print-table-first');if(index===rows.length-1)part.classList.add('print-table-last');const body=document.createElement('tbody');body.append(row.cloneNode(true));part.append(body);fragment.append(part)});
+          table.replaceWith(fragment);
+        });
+        content.querySelectorAll('.export-record').forEach(record=>{
+          const pieces=[];
+          for(const child of [...record.children]){
+            const markdown=child.matches('.body-section')?child.querySelector(':scope > .print-markdown'):null;
+            if(!markdown){pieces.push(child);continue;}
+            for(const block of [...markdown.childNodes]){
+              if(block.nodeType===3&&!block.textContent.trim())continue;
+              const section=child.cloneNode(false),body=markdown.cloneNode(false);
+              body.append(block);section.append(body);pieces.push(section);
+            }
+          }
+          const fragment=document.createDocumentFragment();
+          pieces.forEach((piece,index)=>{const section=record.cloneNode(false);if(index){section.removeAttribute('id');section.classList.remove('print-page-start','file-start');section.classList.add('print-fragment')}section.append(piece);fragment.append(section)});
+          record.replaceWith(fragment);
+        });
         if(standardOnly||!window.PagedModule?.Previewer||!window.YohakuPrintIntegrity){showStandard(complete,'標準のページ分割を使用しています。');return;}
         // Decode images and wait for fonts again after Markdown rendering, before measuring.
         await Promise.all([...content.querySelectorAll('img')].map(img=>img.decode?.().catch(()=>{})));
         const expected=window.YohakuPrintIntegrity.mark(content);
         try {
-          previewer=new PagedModule.Previewer();
-          await previewer.preview(content,[{[window.location.href]:layoutCss()}],output);
-          const missing=window.YohakuPrintIntegrity.check(expected,output);
+          const plan=content.cloneNode(true);let missing=[];
+          for(let attempt=0;attempt<6;attempt++){
+            if(attempt){cleanPreview();status.textContent='本文の欠落を防ぐため改ページ位置を調整しています… '+attempt;}
+            previewer=new PagedModule.Previewer();
+            await previewer.preview(plan.cloneNode(true),[{[window.location.href]:layoutCss()}],output);
+            missing=window.YohakuPrintIntegrity.check(expected,output);
+            if(!missing.length)break;
+            let changed=false;
+            for(const id of new Set(missing)){
+              const node=plan.querySelector('[data-print-check="'+id+'"]');
+              const unit=node?.closest('.export-record')||node;
+              if(unit&&!unit.classList.contains('print-retry-start')){unit.classList.add('print-retry-start');changed=true;}
+            }
+            if(!changed)break;
+          }
           if(missing.length){console.warn('Print content verification failed',missing.length);showStandard(complete,'ページ分割で欠落やはみ出しを検出したため、元の全文に切り替えました。');return;}
+          numberToc(plan);
         }catch(error){console.error(error);showStandard(complete,'ページ分割が完了しなかったため、元の全文に切り替えました。');return;}
         document.head.appendChild(displayStyle);
       }
