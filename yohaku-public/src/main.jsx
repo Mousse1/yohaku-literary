@@ -20,7 +20,7 @@ import ReviewMark from './ReviewMark.jsx'
 import {authorLabel} from './workLabels.js'
 import ReadingNavigation from './ReadingNavigation'
 import NoteLinkEditor from './NoteLinkEditor'
-import {ClassificationPicker,ClassificationModeration,useClassificationCatalog} from './ClassificationPicker'
+import {WorkClassification,ClassificationModeration,useClassificationCatalog} from './ClassificationPicker'
 import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowUpRight, ArrowRight, BookOpen, PenLine, GitCompareArrows, Search, ChevronDown, Plus, X, ShieldCheck, Flag, LogOut, Menu, Link as LinkIcon, Check, Eye, Clock, Trash2, History, FileClock, EyeOff, FolderTree, CornerDownRight, Undo2, Redo2 } from 'lucide-react'
@@ -61,7 +61,7 @@ const requestText = {hide:'公開停止',delete:'削除'}
 const safeStoredSize = (key, fallback, min, max) => {
   try { const v=Number(localStorage.getItem(key)); return Number.isFinite(v)&&v>=min&&v<=max ? v : fallback } catch { return fallback }
 }
-const emptyWork = {parent_work_id:null,order_index:0,node_kind:'work',pen_name:'',contributor_credit:'',title:'',section:'文学',genre:'[]',theme:'',summary:'',body:'',question:'',inheritance:'',novelty:'',work_references:[]}
+const emptyWork = {parent_work_id:null,order_index:0,node_kind:'work',pen_name:'',contributor_credit:'',title:'',section:'分類なし',genre:'[]',theme:'',summary:'',body:'',question:'',inheritance:'',novelty:'',work_references:[]}
 const contact = import.meta.env.VITE_CONTACT_EMAIL?.trim() || ''
 const operator = import.meta.env.VITE_OPERATOR_NAME?.trim() || '（運営者名は公開前に設定）'
 const turnstileKey = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim()
@@ -449,7 +449,7 @@ function App(){
     if(error)flash(messageFor(error));else{setSelected(null);flash(`${label}申請を処理しました。`);await loadAdmin();await loadMine();await loadPublished();await loadTree()}
   }
   const navItems=[['explore','作品を探す'],['compare','作品を比較']]
-  const visible = works.filter(w=>(reviewFilter==='すべて'||(reviewFilter==='審査済み'&&w.status==='published')||(reviewFilter==='自由公開'&&w.status==='open'))&&(fieldFilter==='すべて'||categoryOf(w)===fieldFilter)&&(filter==='すべて'||genreMatches(w.genre,filter))&&[w.title,w.pen_name,w.contributor_credit,w.section,w.genre,w.summary,w.theme,w.novelty,...(w.work_references||[]).map(r=>r.title)].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+  const visible = works.filter(w=>(reviewFilter==='すべて'||(reviewFilter==='審査済み'&&w.status==='published')||(reviewFilter==='自由公開'&&w.status==='open'))&&(fieldFilter==='すべて'||categoryOf(w).split('・').includes(fieldFilter))&&(filter==='すべて'||genreMatches(w.genre,filter))&&[w.title,w.pen_name,w.contributor_credit,w.section,w.genre,w.summary,w.theme,w.novelty,...(w.work_references||[]).map(r=>r.title)].join(' ').toLocaleLowerCase().includes(query.toLocaleLowerCase()))
   const left = works.find(w=>w.id===compareA)||works[0]
   const right = works.find(w=>w.id===compareB)||works.find(w=>w.id!==left?.id)
 
@@ -480,9 +480,9 @@ function App(){
       <div className="classification-filter" aria-label="分野・小分類で絞り込む">
         <div className="classification-label">分野を選ぶ</div>
         <div className="chips category-major" role="group" aria-label="分野">
-          {['すべて',...categorySections].map(section=><button key={section} onClick={()=>{setFieldFilter(section);setFilter('すべて')}} className={'chip '+(fieldFilter===section?'active':'')} aria-pressed={fieldFilter===section}>{section}</button>)}
+          {['すべて','分類なし',...categorySections].map(section=><button key={section} onClick={()=>{setFieldFilter(section);setFilter('すべて')}} className={'chip '+(fieldFilter===section?'active':'')} aria-pressed={fieldFilter===section}>{section}</button>)}
         </div>
-        {fieldFilter!=='すべて'&&fieldFilter!=='その他'&&<><div className="classification-label">{fieldFilter}の小分類</div>
+        {fieldFilter!=='すべて'&&fieldFilter!=='その他'&&fieldFilter!=='分類なし'&&<><div className="classification-label">{fieldFilter}の小分類</div>
           <div className="chips category-minor" role="group" aria-label={`${fieldFilter}の小分類`}>
             {['すべて',...classificationOptions[fieldFilter]].map(genre=><button key={genre} onClick={()=>setFilter(genre)} className={'chip '+(filter===genre?'active':'')} aria-pressed={filter===genre}>{genre}</button>)}
           </div></>}
@@ -609,7 +609,7 @@ function WorkCard({work,onRead,onCompare,onParallel,demo,treeNodes=[],onOpenTree
     }<ReviewMark work={work}/></h3>
     <div className="byline">{!work.parent_work_id&&<span>{authorLabel(work)}：{work.pen_name}</span>}
       {!work.parent_work_id&&work.contributor_credit?.trim()&&<div>入力／構成：{work.contributor_credit}</div>}
-      <div>分類：{section} / {genre}</div><div>主題：{work.theme||'未設定'}</div>
+      <div>分類：{section}{genre!=='未選択'&&' / '+genre}</div><div>主題：{work.theme||'未設定'}</div>
     </div>
     <details className="work-contents"><summary>詳細・収録作品</summary>
       {demo&&<span className="pill green">架空のサンプル</span>}
@@ -649,7 +649,7 @@ function WorkDialog({asPage=false,work,user,notes,revisions,onClose,onCompare,on
     document.body.style.overflow='hidden'
     return()=>{window.removeEventListener('keydown',fn);document.body.style.overflow=''}
   },[asPage,onClose])
-  return <div className={(asPage?'standalone-reader':'overlay')+(wideReading?' reader-wide':'')} onMouseDown={e=>{if(!asPage&&e.target===e.currentTarget)onClose()}}><article className={'dialog work-dialog'+(wideReading?' reader-wide':'')} role={asPage?undefined:'dialog'} aria-modal={asPage?undefined:true} aria-labelledby="dialog-title"><button className="close" onClick={onClose} aria-label="閉じる"><X size={20}/></button><div className="eyebrow">READ / RELATE / RESPOND</div><h2 className="serif work-title" id="dialog-title"><WorkTitle>{work.title}</WorkTitle><ReviewMark work={work}/></h2><div className="byline work-credits">{!work.parent_work_id&&<span>{authorLabel(work)}：<strong>{work.pen_name}</strong></span>}{!work.parent_work_id&&work.contributor_credit&&<span>入力／構成：<strong>{work.contributor_credit}</strong></span>}<span>分類：{categoryOf(work)} / {displayGenre(work.genre)}</span><span>主題：{work.theme||'未設定'}</span></div>{work.summary&&<p className="work-intro">{work.summary}</p>}
+  return <div className={(asPage?'standalone-reader':'overlay')+(wideReading?' reader-wide':'')} onMouseDown={e=>{if(!asPage&&e.target===e.currentTarget)onClose()}}><article className={'dialog work-dialog'+(wideReading?' reader-wide':'')} role={asPage?undefined:'dialog'} aria-modal={asPage?undefined:true} aria-labelledby="dialog-title"><button className="close" onClick={onClose} aria-label="閉じる"><X size={20}/></button><div className="eyebrow">READ / RELATE / RESPOND</div><h2 className="serif work-title" id="dialog-title"><WorkTitle>{work.title}</WorkTitle><ReviewMark work={work}/></h2><div className="byline work-credits">{!work.parent_work_id&&<span>{authorLabel(work)}：<strong>{work.pen_name}</strong></span>}{!work.parent_work_id&&work.contributor_credit&&<span>入力／構成：<strong>{work.contributor_credit}</strong></span>}{!work.parent_work_id&&<span>分類：{categoryOf(work)}{displayGenre(work.genre)!=='未選択'&&' / '+displayGenre(work.genre)}</span>}<span>主題：{work.theme||'未設定'}</span></div>{work.summary&&<p className="work-intro">{work.summary}</p>}
   {configured&&<nav className="work-breadcrumbs" aria-label="作品の階層"><button type="button" onClick={onClose}>作品一覧</button>{(()=>{
     const byId=new Map(treeNodes.map(n=>[n.id,n])), parents=[]
     let cursor=byId.get(work.parent_work_id),iterations=0
@@ -918,7 +918,7 @@ function WorkForm({quotaUsage,initial,initialParent=null,initialKind='work',pare
     </div>
     <button type="button" className="button light small editor-recovery-discard" disabled={submitting.current||discarding} onClick={discardChanges}>変更を破棄する</button>
   </div>
-  <div className="editor-section"><details open={basicInfoOpen} onToggle={e=>setBasicInfoOpen(e.currentTarget.open)} onInvalidCapture={e=>{e.currentTarget.open=true;setBasicInfoOpen(true)}}><summary className="section-small" style={{cursor:'pointer'}}>01 / 基本情報</summary><div className="two-col"><div><Field label="作品名 *"><input ref={titleRef} required maxLength={180} value={fields.title} onChange={e=>update('title',e.target.value)}/></Field><button type="button" className="button light small" onClick={()=>insertMarkup('~~','~~','作品名','title')}>作品名に中線</button></div>{!fields.parent_work_id&&<Field label={authorLabel(fields)+' *'}><input required maxLength={80} value={fields.pen_name} onChange={e=>update('pen_name',e.target.value)}/></Field>}{!fields.parent_work_id&&<Field label="入力／構成（任意）"><input maxLength={120} value={fields.contributor_credit} onChange={e=>update('contributor_credit',e.target.value)}/></Field>}<Field label="分野 *"><select value={fields.section} onChange={e=>{const section=e.target.value;setFields(o=>({...o,section,genre:'[]'}))}}>{categorySections.map(c=><option key={c} value={c}>{c}</option>)}</select></Field><ClassificationPicker section={fields.section} value={fields.genre} onChange={value=>update('genre',value)} user={user}/><Field label="登録するもの"><select value={fields.node_kind||'work'} onChange={e=>update('node_kind',e.target.value)}><option value="work">作品・本文（10〜200,000文字）</option><option value="collection">グループ／部／章（本文不要・下位グループ可）</option></select></Field><Field label="収録先の作品（任意）"><select value={fields.parent_work_id||''} onChange={e=>update('parent_work_id',e.target.value||null)}><option value="">最上位の作品として掲載</option>{parentOptions.map(({work,depth,path})=><option key={work.id} value={work.id}>{'　'.repeat(depth)}{depth?'↳ ':''}{path}（{statusText[work.status]||'作品'}）</option>)}</select></Field>
+  <div className="editor-section"><details open={basicInfoOpen} onToggle={e=>setBasicInfoOpen(e.currentTarget.open)} onInvalidCapture={e=>{e.currentTarget.open=true;setBasicInfoOpen(true)}}><summary className="section-small" style={{cursor:'pointer'}}>01 / 基本情報</summary><div className="two-col"><div><Field label="作品名 *"><input ref={titleRef} required maxLength={180} value={fields.title} onChange={e=>update('title',e.target.value)}/></Field><button type="button" className="button light small" onClick={()=>insertMarkup('~~','~~','作品名','title')}>作品名に中線</button></div>{!fields.parent_work_id&&<Field label={authorLabel(fields)+' *'}><input required maxLength={80} value={fields.pen_name} onChange={e=>update('pen_name',e.target.value)}/></Field>}{!fields.parent_work_id&&<Field label="入力／構成（任意）"><input maxLength={120} value={fields.contributor_credit} onChange={e=>update('contributor_credit',e.target.value)}/></Field>}{!fields.parent_work_id&&<WorkClassification work={fields} user={user} onChange={patch=>setFields(o=>({...o,...patch}))}/>}<Field label="登録するもの"><select value={fields.node_kind||'work'} onChange={e=>update('node_kind',e.target.value)}><option value="work">作品・本文（10〜200,000文字）</option><option value="collection">グループ／部／章（本文不要・下位グループ可）</option></select></Field><Field label="収録先の作品（任意）"><select value={fields.parent_work_id||''} onChange={e=>update('parent_work_id',e.target.value||null)}><option value="">最上位の作品として掲載</option>{parentOptions.map(({work,depth,path})=><option key={work.id} value={work.id}>{'　'.repeat(depth)}{depth?'↳ ':''}{path}（{statusText[work.status]||'作品'}）</option>)}</select></Field>
   <Field label="同じ階層内の並び順"><input type="number" min="0" max="9999" value={fields.order_index??0} onChange={e=>update('order_index',e.target.value)} /></Field>
   <Field label="主題"><input maxLength={200} value={fields.theme} onChange={e=>update('theme',e.target.value)}/></Field></div><Field label={fields.node_kind==='collection'?'グループの説明（任意）':'作品紹介（任意）'}><textarea maxLength={1000} rows={3} value={fields.summary} onChange={e=>update('summary',e.target.value)}/></Field></details>{fields.node_kind==='work'&&<><div className="writing-toolbar" aria-label="執筆ツール">
     <strong>書式・数式</strong>

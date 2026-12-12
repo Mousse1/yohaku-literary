@@ -20,9 +20,9 @@ export const categorySections = Object.keys(categoryTree)
 export const legacySections = {
   '哲学小説':'文学', '文芸評論':'評論', 'ノベルゲーム':'評論', '科学':'科学'
 }
-export const categoryOf = work => categorySections.includes(work?.section)
+export const categoryOf = work => work?.section==='分類なし'||(work?.section && work.section.split('・').every(s=>categorySections.includes(s)))
   ? work.section
-  : legacySections[decodeGenres(work?.genre)[0]] || categorySections.find(section => decodeGenres(work?.genre).some(value=>categoryTree[section].includes(value))) || 'その他'
+  : legacySections[decodeGenres(work?.genre)[0]] || categorySections.find(section => decodeGenres(work?.genre).some(value=>categoryTree[section].includes(value))) || '分類なし'
 export const displayGenre = displayGenres
 export const genreMatches = matchesGenre
 

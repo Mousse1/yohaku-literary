@@ -1,6 +1,6 @@
 import {decodeGenres} from './classifications.js'
 
-export const isScreenplay = work => work?.section==='文学' && decodeGenres(work.genre).includes('戯曲／脚本')
+export const isScreenplay = work => work?.section?.split('・').includes('文学') && decodeGenres(work.genre).includes('戯曲／脚本')
 const castPattern=/^:::登場人物\r?\n([\s\S]*?)\r?\n:::(?:\r?\n|$)/
 export const validCharacter = name => typeof name==='string' && name.trim()===name && name.length>0 && name.length<=40 && !/[\r\n：:<>\[\]`*_~\\$]/.test(name)
 export function screenplayDocument(source='') {

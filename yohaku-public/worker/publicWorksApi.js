@@ -1,3 +1,4 @@
+import {DOCUMENT_STORAGE_LIMIT} from '../src/contentLimits.js'
 import {loadReferenceAncestors,inheritDocumentReferences} from '../src/referenceAnnotations.js'
 import {noteLinks} from '../src/noteLinks.js'
 import {decodeGenres} from '../src/classifications.js'
@@ -174,7 +175,7 @@ function listSearchParams(url) {
   // PostgREST expression delimitersを含む検索は受け取らない（SQL/フィルター構文として解釈させない）。
   if (q && (q.length>80 || /[,%*().\\\r\n\t]/.test(q))) return null
   const section = (url.searchParams.get('section') || '').trim()
-  if (section && (!['文学','哲学','評論','科学','その他'].includes(section))) return null
+  if (section && (!['文学','哲学','評論','科学','その他','分類なし'].includes(section))) return null
   const rootOnly = url.searchParams.get('root_only')
   if (rootOnly !== null && !['0','1'].includes(rootOnly)) return null
   return {q,section,rootOnly:rootOnly==='1'}
@@ -186,8 +187,8 @@ async function listWorks(env, url) {
   const {page,limit,offset}=pagination
   const params={select:LIST_FIELDS,status:FILTER,order:'created_at.desc,id.desc',limit:limit+1,offset}
   if(filter.q) params.title=`ilike.*${filter.q}*`
-  if(filter.section) params.section=`eq.${filter.section}`
-  if(filter.rootOnly) params.parent_work_id='is.null'
+  if(filter.section) params.section=`like.*${filter.section}*`
+  if(filter.rootOnly||filter.section) params.parent_work_id='is.null'
   const rows=(await anonymousSelect(env,'works',params)).filter(validRow)
   const items=rows.slice(0,limit).map(row=>publicItem(row,url.origin))
   const hasMore=rows.length>limit
@@ -500,9 +501,9 @@ export async function loadPublicDocument(env,id,knownRoot=null) {
     // A publication change while reading must never produce a partial 200.
     if(rows.length!==nodes.length)throw new Error('publication_changed')
     for(const row of rows){total+=String(row.body||'').length;records.push({work:row,path:row.path,depth:row.depth,references:[],notes:[]})}
-    if(total>2_000_000)return {error:'document_too_large'}
+    if(total>DOCUMENT_STORAGE_LIMIT)return {error:'document_too_large'}
   }
-  if(total>2_000_000)return {error:'document_too_large'}
+  if(total>DOCUMENT_STORAGE_LIMIT)return {error:'document_too_large'}
   const ids=records.map(r=>r.work.id)
   const refs=await getReferenceIndex(env,ids,true)
   let notes

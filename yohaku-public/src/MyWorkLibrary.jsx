@@ -100,7 +100,7 @@ export default function MyWorkLibrary({
         {hasChildren&&!expanded&&node.latestWork?.id!==w.id&&<div className="owner-latest-child">最近編集：<button className="text-action" type="button" onClick={()=>node.latestWork.status==='published'?onRevise(node.latestWork):['draft','pending','rejected','open'].includes(node.latestWork.status)?onEdit(node.latestWork):onRead(node.latestWork)}>{node.latestWork.title?.trim()||'無題の下書き'}</button></div>}
         <div className="owner-work-details">
           {!w.parent_work_id&&<span>{authorLabel(w)}：{w.pen_name}</span>}{!w.parent_work_id&&w.contributor_credit&&<span>入力／構成：{w.contributor_credit}</span>}
-          <span>{categoryOf(w)} / {displayGenre(w.genre)}</span>
+          {!w.parent_work_id&&<span>{categoryOf(w)}{displayGenre(w.genre)!=='未選択'&&' / '+displayGenre(w.genre)}</span>}
           <span>最終更新：{updatedFmt(w.updated_at||w.created_at)}</span>
           {w.current_version>0&&<span>第{w.current_version}版</span>}
           {node.missingParent&&<span className="owner-missing">上位作品がこの一覧にありません</span>}
