@@ -37,6 +37,19 @@
   position.addEventListener('change', updatePosition);
   updatePosition();
   const settings = ['print-break-mode','print-font-size','print-density','print-reference-position','print-toc-numbers'].map(id=>document.getElementById(id));
+  const tocControl=document.getElementById('print-toc');
+  if(tocControl)settings.push(tocControl);
+  const withToc=()=>tocControl?.value!=='hide';
+  function omitToc(content){
+    const toc=content.querySelector('.export-toc');
+    if(!toc)return;
+    const header=content.querySelector('.export-record.is-root .export-record-header');
+    if(!header)throw Error('作品の見出しがありません');
+    // A standalone manuscript already has its own title. A collection does not.
+    if(!header.querySelector('h1'))header.prepend(toc.querySelector('h1'));
+    header.querySelector('h1').after(toc.querySelector('.credits'));
+    toc.remove();
+  }
   let previewer=null, running=false, requested=false;
   const fallbackStyle=document.createElement('style');
   fallbackStyle.setAttribute('data-pagedjs-ignore','');
@@ -53,7 +66,7 @@
   function showStandard(content,reason) {
     cleanPreview();
     standardOnly=true;
-    fallbackButton.textContent='目次のページ番号付きに戻す';
+    fallbackButton.textContent=withToc()?'目次のページ番号付きに戻す':'通常のページ分割に戻す';
     // Native browser pagination receives the complete source, never incomplete page fragments.
     content.querySelectorAll('.toc-page-number').forEach(link=>link.classList.remove('toc-page-number'));
     output.append(content);
@@ -70,7 +83,7 @@
     // displayStyle's zero page margins belong only to pre-paginated output.
     displayStyle.remove();document.head.append(fallbackStyle,standardNumberStyle);
     document.documentElement.dataset.pagination='standard';
-    status.textContent=reason+' 全文を標準方式で印刷できます。この方式では目次のページ番号は省略します。';
+    status.textContent=reason+' 全文を標準方式で印刷できます。'+(withToc()?'この方式では目次のページ番号は省略します。':'');
     button.disabled=false;
   }
   fallbackButton.addEventListener('click',()=>{standardOnly=!standardOnly;fallbackButton.textContent=standardOnly?'目次のページ番号付きに戻す':'全文を標準方式で印刷';paginate();});
@@ -168,12 +181,13 @@
       while(requested){
         requested=false;
         document.documentElement.dataset.pagination='loading';
-        status.textContent='設定に合わせてページと目次を計算しています…';
+        status.textContent=withToc()?'設定に合わせてページと目次を計算しています…':'ページを計算しています…';
         cleanPreview();
         const content=source.cloneNode(true);
         content.removeAttribute('id');
         placeReferences(content);
-        if(settings[4].value==='body'){
+        if(!withToc())omitToc(content);
+        else if(settings[4].value==='body'){
           content.querySelectorAll('.toc-items li[data-toc-kind="file"] a').forEach(link=>link.classList.remove('toc-page-number'));
         }
         const mode=settings[0].value;
@@ -224,12 +238,12 @@
             if(!changed)break;
           }
           if(missing.length){console.warn('Print content verification failed',missing.length);showStandard(complete,'ページ分割で欠落やはみ出しを検出したため、元の全文に切り替えました。');return;}
-          numberToc(plan);
+          if(withToc())numberToc(plan);
         }catch(error){console.error(error);showStandard(complete,'ページ分割が完了しなかったため、元の全文に切り替えました。');return;}
         document.head.appendChild(displayStyle);
       }
       document.documentElement.dataset.pagination='ready';
-      status.textContent='目次の右側に開始ページを表示しました。A4・倍率100%で保存してください。';
+      status.textContent=(withToc()?'目次の右側に開始ページを表示しました。':'目次なしで印刷できます。')+'A4・倍率100%で保存してください。';
       button.disabled=false;
     } catch(error) {
       document.documentElement.dataset.pagination='error';
@@ -239,6 +253,8 @@
       running=false;
       fallbackButton.disabled=false;
       for(const control of settings)control.disabled=false;
+      settings[4].disabled=!withToc();
+      settings[4].closest('label').hidden=!withToc();
     }
   }
   for(const control of settings)control.addEventListener('change',paginate);
